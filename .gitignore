@@ -1,0 +1,8 @@
+node_modules/
+data/
+*.tmp
+*.har
+.claude/settings.local.json
+
+# ffmpeg wasm (32 MB) — คัดลอกจาก AutoGT Pro/lib/media-core ถ้าหาย
+tools/media-core/media-core.wasm

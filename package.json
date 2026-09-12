@@ -1,0 +1,14 @@
+{
+  "name": "bmkode-story",
+  "version": "0.2.0",
+  "private": true,
+  "description": "BMKODE STORY — สร้างคลิปไวรัล TikTok และเรื่องราวยาวสำหรับ YouTube จาก Google Flow โดยให้ Gemini วางแผนเรื่อง",
+  "type": "module",
+  "scripts": {
+    "start": "node server/server.mjs",
+    "dev": "node server/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {}
+}

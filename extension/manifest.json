@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "BMKODE STORY Extension",
+  "version": "0.2.8",
+  "description": "ตัวกลางระหว่าง BMKODE STORY bridge (127.0.0.1) กับแท็บ Gemini / Google Flow ที่ล็อกอินอยู่จริง",
+  "action": {
+    "default_title": "BMKODE STORY",
+    "default_popup": "src/popup/popup.html"
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "permissions": ["alarms", "storage", "scripting", "tabs", "cookies", "webRequest"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://gemini.google.com/*",
+    "https://push.clients6.google.com/*",
+    "https://flow.google.com/*",
+    "https://labs.google/*",
+    "https://*.google.com/*",
+    "https://aisandbox-pa.googleapis.com/*",
+    "https://*.googleapis.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["src/content/gemini.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://flow.google.com/*", "https://labs.google/*"],
+      "js": ["src/content/flow-wake.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://flow.google.com/*", "https://labs.google/*"],
+      "js": ["src/content/flow-capture.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

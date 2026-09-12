@@ -1,0 +1,11 @@
+body { margin: 0; font-family: "Noto Sans Thai", system-ui, sans-serif; font-size: 13px; background: #16122a; color: #f4f1fa; }
+.wrap { width: 280px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.title { font-weight: 800; font-size: 15px; background: linear-gradient(120deg, #b58cff, #ff8ccf); -webkit-background-clip: text; background-clip: text; color: transparent; display: flex; gap: 8px; align-items: baseline; }
+.mono { font-family: ui-monospace, monospace; font-size: 11px; color: #a9a3bd; -webkit-text-fill-color: #a9a3bd; }
+.row { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #666; }
+.dot.ok { background: #7CF29A; } .dot.warn { background: #F5D96B; } .dot.err { background: #F27C7C; }
+.detail { color: #a9a3bd; font-size: 12px; line-height: 1.4; min-height: 16px; }
+.actions { display: flex; gap: 6px; }
+button { flex: 1; padding: 7px 10px; border-radius: 999px; border: 1px solid #3a3352; background: #221c3a; color: #f4f1fa; cursor: pointer; font-size: 12px; font-weight: 600; }
+button:hover { border-color: #b58cff; }
