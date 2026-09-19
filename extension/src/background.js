@@ -7,6 +7,8 @@ import { discoverBridge, ReconnectingWS } from "./lib/ws-client.js";
 const VERSION = chrome.runtime.getManifest().version;
 const GEMINI_URL = "https://gemini.google.com/app";
 const FLOW_URL = "https://flow.google.com/";
+// 17/9/2569: เปิด flow.google.com ตรง ๆ session ไม่ติด — ต้องเข้า labs.google/fx ก่อนแล้วให้มัน redirect ไป flow.google.com เอง (session cookie อยู่ที่ labs.google)
+const FLOW_ENTRY_URL = "https://labs.google/fx";
 const CONTENT_PING = "__bmk_ping";
 const state = { bridgePort: null, connected: false, lastError: "", incompatible: false, lastCommandAt: null, geminiTabId: null };
 let ws = null;
@@ -112,6 +114,12 @@ async function runCommand(action, data, jobId) {
     case ACTION.FLOW_HARVEST_COOKIES: return harvestFlowCookies();
     case ACTION.FLOW_MINT_CAPTCHA: return mintCaptcha(data);
     case ACTION.FLOW_REFRESH_CAPTCHA: return refreshCaptcha(data);
+    case ACTION.FLOW_VIDEO_SUBMIT: return flowVideoSubmit(data);
+    case ACTION.FLOW_IMAGE_UPLOAD: return flowImageUpload(data);
+    case ACTION.FLOW_IMAGE_GENERATE: return flowImageGenerate(data);
+    case ACTION.FLOW_PROJECT_CREATE: { const t = await ensureFlowTab({}); return sendToFlowTab(t.tabId, { type: "flow.project.create", title: data.title || "" }, 60_000); }
+    case ACTION.FLOW_VIDEO_POLL: { const t = await ensureFlowTab({ projectId: data.projectId || "" }); return sendToFlowTab(t.tabId, { type: "flow.video.poll", mediaIds: data.mediaIds || [] }, 40_000); }
+    case ACTION.FLOW_MEDIA_URL: { const t = await ensureFlowTab({ projectId: data.projectId || "" }); return sendToFlowTab(t.tabId, { type: "flow.media.url", mediaId: data.mediaId }, 40_000); }
     case ACTION.PROVIDER_OPEN_ALL: return openAllProviders(data);
     default: throw new Error(`ไม่รองรับ ${action}`);
   }
@@ -159,17 +167,20 @@ async function reviveIfDead(tabId) {
   return true;
 }
 
-let creating = null;
+// แยก promise ตาม URL: Gemini/Flow ที่เปิดพร้อมกันต้องไม่รับ tab ของอีก provider
+const tabCreating = new Map();
 async function ensureTab(url, match, activate = false) {
   const existing = await findTab(match);
   if (existing) { await reviveIfDead(existing.id); if (activate) await chrome.tabs.update(existing.id, { active: true }).catch(() => {}); return existing; }
+  let creating = tabCreating.get(url);
   if (!creating) {
     creating = (async () => {
       const tab = await chrome.tabs.create({ url, active: activate });
       await waitForTabComplete(tab.id);
       await new Promise((r) => setTimeout(r, 1500));
       return tab;
-    })().finally(() => { creating = null; });
+    })().finally(() => { tabCreating.delete(url); });
+    tabCreating.set(url, creating);
   }
   return creating;
 }
@@ -246,6 +257,13 @@ function isFlowTabUrl(url) {
   if (value.includes("accounts.google.com")) return false;
   return value.startsWith("https://flow.google.com/") || value.includes("labs.google/fx");
 }
+function isFlowAuthUrl(url) {
+  return String(url || "").startsWith("https://labs.google/fx");
+}
+// หน้า labs ใช้ล็อกอิน/ต่ออายุ session แต่ grecaptcha/WIZ_global_data/batchexecute อยู่ที่แอป Flow เท่านั้น
+function isFlowAppUrl(url) {
+  return String(url || "").startsWith("https://flow.google.com/");
+}
 function isFlowMarketingUrl(url) {
   try { const u = new URL(String(url || "")); return u.hostname === "flow.google.com" && u.pathname.startsWith("/about"); } catch { return false; }
 }
@@ -254,6 +272,34 @@ function isOnAnyFlowProject(url) {
 }
 function flowProjectUrl(projectId) {
   return projectId ? `https://flow.google.com/project/${encodeURIComponent(projectId)}` : FLOW_URL;
+}
+
+async function hasFlowSessionCookie() {
+  const rows = (await Promise.all(["labs.google", "flow.google.com"].map((domain) => chrome.cookies.getAll({ domain }).catch(() => [])))).flat();
+  return rows.some((c) => c.value && SESSION_COOKIE.test(c.name));
+}
+
+// GenClip logic: ขอ session ที่ labs ก่อน ถ้ายังไม่มีให้เปิดแท็บนั้นขึ้นมาและหยุดก่อนเปิด Flow
+async function ensureFlowAuthSession({ activateOnMissing = true } = {}) {
+  if (await hasFlowSessionCookie()) return { authenticated: true, tabId: null };
+  let tab = await findTab(isFlowAuthUrl);
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: FLOW_ENTRY_URL, active: activateOnMissing });
+    await waitForTabComplete(tab.id, 30_000).catch(() => {});
+  } else {
+    await reviveIfDead(tab.id);
+  }
+  // หน้าอาจเพิ่งออก session cookie หลังโหลด จึงรอสั้น ๆ แล้วตรวจใหม่
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (await hasFlowSessionCookie()) return { authenticated: true, tabId: tab.id };
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  if (activateOnMissing) {
+    await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    if (Number.isInteger(current?.windowId)) await chrome.windows.update(current.windowId, { focused: true }).catch(() => {});
+  }
+  throw Object.assign(new Error("ยังไม่ได้ล็อกอิน Google Labs — กรุณาล็อกอินที่ https://labs.google/fx แล้วกดเชื่อมต่ออีกครั้ง"), { code: "FLOW_SIGNED_OUT" });
 }
 
 // park แท็บบนหน้า project เฉพาะเมื่อยังไม่ได้อยู่บนหน้า project ใด ๆ (token ผูกกับ site key+action+domain ไม่ใช่ห้อง)
@@ -279,13 +325,27 @@ async function parkOnProject(tabId, projectId, exact = false) {
   return true;
 }
 
+// รอให้แท็บที่เปิดจาก labs.google/fx เด้งมาอยู่ที่ flow.google.com (ถ้าไม่เด้งใน timeout ก็ปล่อยให้ parkOnProject พาไปเอง)
+async function waitForRedirectToFlow(tabId, timeoutMs = 45_000) {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t) return false;
+    if (String(t.url || "").startsWith("https://flow.google.com/") && t.status === "complete") return true;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
 async function ensureFlowTab({ projectId = "", activate = false, exact = false } = {}) {
+  await ensureFlowAuthSession({ activateOnMissing: true });
   let tab = null;
-  if (Number.isInteger(flowTabId)) { try { const t = await chrome.tabs.get(flowTabId); if (isFlowTabUrl(t.url)) tab = t; } catch { flowTabId = null; } }
-  if (!tab) tab = await findTab(isFlowTabUrl);
+  // ห้ามรับ labs.google ในทุกเส้นทางที่กำลังจะ mint หรือยิง RPC
+  if (Number.isInteger(flowTabId)) { try { const t = await chrome.tabs.get(flowTabId); if (isFlowAppUrl(t.url)) tab = t; } catch { flowTabId = null; } }
+  if (!tab) tab = await findTab(isFlowAppUrl);
   let created = false;
   if (!tab) {
-    tab = await ensureTab(flowProjectUrl(projectId), isFlowTabUrl, activate);
+    tab = await ensureTab(flowProjectUrl(projectId), isFlowAppUrl, activate);
     created = true;
     await new Promise((r) => setTimeout(r, FLOW_TAB_WARMUP_MS)); // แท็บอุ่นแล้วได้ score ดีกว่า
   }
@@ -294,6 +354,10 @@ async function ensureFlowTab({ projectId = "", activate = false, exact = false }
   const parked = await parkOnProject(tab.id, projectId, exact);
   if (activate) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
   const current = await chrome.tabs.get(tab.id);
+  if (!isFlowAppUrl(current.url)) {
+    flowTabId = null;
+    throw Object.assign(new Error(`แท็บ Flow ยังไม่อยู่ที่ flow.google.com (${current.url || "unknown"}) — เปิด Flow และล็อกอินแล้วลองใหม่`), { code: "FLOW_WRONG_HOST" });
+  }
   return { tabId: tab.id, url: current.url, created, parked, onProject: isOnAnyFlowProject(current.url) };
 }
 
@@ -316,52 +380,111 @@ async function harvestFlowCookies() {
 }
 
 // รันในหน้า Flow (MAIN world) — รอ grecaptcha โหลดแบบ lazy ถึง 20 วิ; ฉีดสคริปต์เองไม่ได้ (Trusted Types + CSP)
-function mintRecaptchaInPage(siteKey, captchaAction) {
-  return (async () => {
+async function mintRecaptchaInPage(siteKey, captchaAction) {
+  const pageSiteKey = () => {
     try {
-      const deadline = Date.now() + 20_000;
-      while ((typeof grecaptcha === "undefined" || !grecaptcha.enterprise) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
+      for (const script of document.querySelectorAll('script[src*="recaptcha/"]')) {
+        const key = String(script.src || "").match(/[?&]render=([0-9A-Za-z_-]{20,})/)?.[1];
+        if (key && key !== "explicit") return key;
       }
-      if (typeof grecaptcha === "undefined" || !grecaptcha.enterprise) return { token: null, error: `grecaptcha.enterprise not ready at ${location.href}` };
-      // site key: ใช้ที่ส่งมา ถ้าว่างให้อ่านจาก client ของ grecaptcha ที่หน้า Flow โหลดจริง (กันกรณี Flow เปลี่ยน key)
-      let key = siteKey;
-      if (!key) {
-        try {
-          if (typeof ___grecaptcha_cfg !== "undefined" && ___grecaptcha_cfg.clients) {
-            outer: for (const client of Object.values(___grecaptcha_cfg.clients)) {
-              for (const value of Object.values(client || {})) {
-                if (!value || typeof value !== "object") continue;
-                for (const nested of Object.values(value)) { if (nested && typeof nested === "object" && typeof nested.sitekey === "string" && nested.sitekey) { key = nested.sitekey; break outer; } }
-              }
-            }
+    } catch { /* use the page config or fallback */ }
+    try {
+      const clients = window.___grecaptcha_cfg?.clients;
+      const scan = (value, depth) => {
+        if (!value || typeof value !== "object" || depth > 6) return null;
+        for (const item of Object.values(value)) {
+          if (typeof item === "string" && /^6L[0-9A-Za-z_-]{20,}$/.test(item)) return item;
+          if (item && typeof item === "object") {
+            const found = scan(item, depth + 1);
+            if (found) return found;
           }
-        } catch { /* ใช้ค่าที่ส่งมาแทน */ }
+        }
+        return null;
+      };
+      for (const client of Object.values(clients || {})) {
+        const key = scan(client, 0);
+        if (key) return key;
       }
-      if (!key) return { token: null, error: "no siteKey (auto-detect ไม่พบ)" };
-      await new Promise((resolve) => grecaptcha.enterprise.ready(resolve));
-      const token = await Promise.race([
-        grecaptcha.enterprise.execute(key, { action: captchaAction }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("reCAPTCHA execute timed out")), 15_000)),
-      ]);
-      return { token, error: null, key };
-    } catch (error) {
-      return { token: null, error: error instanceof Error ? error.message : String(error) };
+    } catch { /* use the fallback */ }
+    return siteKey;
+  };
+  try {
+    const deadline = Date.now() + 20_000;
+    while ((typeof grecaptcha === "undefined" || !grecaptcha.enterprise) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
     }
-  })();
+    if (typeof grecaptcha === "undefined" || !grecaptcha.enterprise) {
+      return { token: null, error: `grecaptcha.enterprise vanished at ${location.href}` };
+    }
+    await new Promise((resolve) => grecaptcha.enterprise.ready(resolve));
+    const key = pageSiteKey();
+    const token = await Promise.race([
+      grecaptcha.enterprise.execute(key, { action: captchaAction }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("reCAPTCHA execute timed out")), 15_000)),
+    ]);
+    return { token, error: null, key, siteKeyDiffered: key !== siteKey };
+  } catch (error) {
+    return { token: null, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 async function mintCaptcha({ captchaAction = "IMAGE_GENERATION", projectId = "" } = {}) {
   const ensured = await ensureFlowTab({ projectId, exact: Boolean(projectId) }); // mint บนหน้าห้องเดียวกับที่จะส่งคำขอ
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt === 1) await new Promise((r) => setTimeout(r, 2_000)); // รอ ไม่ reload (reload ทำให้แย่กว่าเดิม)
-    let [res] = await chrome.scripting.executeScript({ target: { tabId: ensured.tabId }, world: "MAIN", func: mintRecaptchaInPage, args: ["", captchaAction] });
-    let out = res?.result || {};
-    if (!out.token) { [res] = await chrome.scripting.executeScript({ target: { tabId: ensured.tabId }, world: "MAIN", func: mintRecaptchaInPage, args: [RECAPTCHA_SITE_KEY, captchaAction] }); out = res?.result || {}; }
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: ensured.tabId }, world: "MAIN", func: mintRecaptchaInPage, args: [RECAPTCHA_SITE_KEY, captchaAction] });
+    const out = res?.result || {};
     if (out.token) return { token: out.token, tabId: ensured.tabId, action: captchaAction, url: ensured.url, onProject: ensured.onProject, siteKey: out.key || "", knownKey: RECAPTCHA_SITE_KEY };
     if (attempt === 1) throw Object.assign(new Error(`mint captcha ไม่ได้: ${out.error || "unknown"}`), { code: "FLOW_CAPTCHA_FAILED" });
   }
   throw new Error("mint captcha ไม่ได้");
+}
+
+// ส่งข้อความให้ content script ของ Flow (flow.js); ถ้าไม่ตอบ (แท็บเปิดค้างก่อนโหลด extension) ฉีดสคริปต์แล้วลองใหม่
+// FLOW_CONTENT_VERSION ต้องตรงกับ VERSION ใน flow.js — แท็บที่ค้างสคริปต์รุ่นเก่า (เปิดค้างก่อน reload extension) จะถูกฉีดรุ่นใหม่ทับ (guard ใน flow.js ให้รุ่นสูงกว่าชนะ)
+const FLOW_CONTENT_VERSION = 4;
+async function sendToFlowTab(tabId, message, timeoutMs = 30_000) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || !isFlowAppUrl(tab.url)) {
+    throw Object.assign(new Error(`ไม่ส่ง Flow RPC: แท็บอยู่ที่ ${tab?.url || "unknown"} แต่ batchexecute ต้องใช้ flow.google.com`), { code: "FLOW_WRONG_HOST" });
+  }
+  try {
+    await new Promise((resolve, reject) => chrome.tabs.sendMessage(tabId, { type: "__bmk_flow_ping" }, (r) => chrome.runtime.lastError || !r?.ok || Number(r.version) < FLOW_CONTENT_VERSION ? reject(new Error("no/old flow content script")) : resolve()));
+  } catch {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["src/content/flow.js"] });
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Object.assign(new Error("flow content script ไม่ตอบใน " + Math.round(timeoutMs / 1000) + " วิ"), { code: "EXT_TIMEOUT" })), timeoutMs);
+    chrome.tabs.sendMessage(tabId, message, (response) => {
+      clearTimeout(timer);
+      if (chrome.runtime.lastError) { reject(new Error(chrome.runtime.lastError.message)); return; }
+      if (response?.error) { const e = new Error(response.error); e.code = response.code; e.http = response.http; reject(e); return; }
+      resolve(response?.result);
+    });
+  });
+}
+
+// เจนวิดีโอผ่าน batchexecute ในแท็บ Flow: mint token VIDEO_GENERATION บนหน้าห้องนั้น แล้วส่งทันที (เหมือนคนกดในหน้าเว็บ: mint → submit ห่างกัน < 1 วิ)
+async function flowVideoSubmit(data) {
+  const projectId = String(data.projectId || "");
+  const minted = await mintCaptcha({ captchaAction: "VIDEO_GENERATION", projectId });
+  const result = await sendToFlowTab(minted.tabId, { type: "flow.video.submit", mode: data.mode || "i2v", prompt: data.prompt, model: data.model, aspect: data.aspect || "portrait", imageMediaId: data.imageMediaId || "", imageMediaIds: data.imageMediaIds || [], crop: data.crop || null, projectId, recaptchaToken: minted.token }, 120_000);
+  return { ...result, mintUrl: minted.url, siteKey: minted.siteKey || "" };
+}
+
+// อัปโหลด/เจนภาพผ่าน batchexecute ในแท็บ Flow (17/9/2569: aisandbox-pa REST สำหรับภาพใช้ไม่ได้แล้วเหมือนวิดีโอ) — mint token ตาม action แล้วส่งทันที
+async function flowImageUpload(data) {
+  const projectId = String(data.projectId || "");
+  const minted = await mintCaptcha({ captchaAction: "UPLOAD_IMAGE", projectId });
+  const result = await sendToFlowTab(minted.tabId, { type: "flow.image.upload", projectId, base64: data.base64 || "", mime: data.mime || "", recaptchaToken: minted.token }, 180_000);
+  return { ...result, mintUrl: minted.url };
+}
+async function flowImageGenerate(data) {
+  const projectId = String(data.projectId || "");
+  const minted = await mintCaptcha({ captchaAction: "IMAGE_GENERATION", projectId });
+  const result = await sendToFlowTab(minted.tabId, { type: "flow.image.generate", projectId, prompt: data.prompt, model: data.model || "NARWHAL", aspect: data.aspect || "portrait", referenceMediaIds: data.referenceMediaIds || [], seed: data.seed || 0, recaptchaToken: minted.token }, 240_000);
+  return { ...result, mintUrl: minted.url };
 }
 
 // เฉพาะตัวนี้ที่ serialize: มัน navigate แท็บที่ทุก job ใช้ร่วมกัน
@@ -384,16 +507,58 @@ function refreshCaptcha({ projectId = "" } = {}) {
 // ถ้า tab มีอยู่แล้วแค่ reload (ให้ next-auth รีเฟรช token) ; activate = เอาแท็บ Flow ขึ้นหน้าให้ผู้ใช้ล็อกอิน/เห็นได้
 async function openAllProviders({ activate = false, reload = true } = {}) {
   const out = {};
-  // 1) labs.google/fx — โหลดก่อน เพราะ session ของ API อยู่โดเมนนี้
-  let labs = await findTab((u) => u.startsWith("https://labs.google/"));
-  if (!labs) { labs = await chrome.tabs.create({ url: "https://labs.google/fx/tools/flow", active: false }); await waitForTabComplete(labs.id, 30_000).catch(() => {}); }
-  else if (reload) { await chrome.tabs.reload(labs.id).catch(() => {}); await waitForTabComplete(labs.id, 30_000).catch(() => {}); }
-  out.labs = { tabId: labs.id, url: (await chrome.tabs.get(labs.id).catch(() => ({}))).url };
-  // 2) flow.google.com
-  const flowTab = await findTab((u) => u.startsWith("https://flow.google.com/"));
-  if (!flowTab) { const t = await chrome.tabs.create({ url: FLOW_URL, active: activate }); await waitForTabComplete(t.id, 30_000).catch(() => {}); flowTabId = t.id; out.flow = { tabId: t.id, created: true }; }
-  else { if (reload) { await chrome.tabs.reload(flowTab.id).catch(() => {}); await waitForTabComplete(flowTab.id, 30_000).catch(() => {}); } if (activate) await chrome.tabs.update(flowTab.id, { active: true }).catch(() => {}); flowTabId = flowTab.id; out.flow = { tabId: flowTab.id, created: false }; }
-  // 3) gemini.google.com/app
+
+  // 1) labs.google/fx ก่อนเสมอ: ที่นี่เป็นเจ้าของ session cookie
+  let labs = await findTab(isFlowAuthUrl);
+  let redirectedFlow = null;
+  if (!labs) {
+    const t = await chrome.tabs.create({ url: FLOW_ENTRY_URL, active: false });
+    await waitForTabComplete(t.id, 30_000).catch(() => {});
+    const current = await chrome.tabs.get(t.id).catch(() => t);
+    if (isFlowAppUrl(current.url)) redirectedFlow = current;
+    else labs = current;
+  } else if (reload) {
+    await chrome.tabs.reload(labs.id).catch(() => {});
+    await waitForTabComplete(labs.id, 30_000).catch(() => {});
+  }
+
+  let hasSession = await hasFlowSessionCookie();
+  for (let attempt = 0; attempt < 6 && !hasSession; attempt += 1) {
+    await new Promise((r) => setTimeout(r, 700));
+    hasSession = await hasFlowSessionCookie();
+  }
+  const authTab = labs || redirectedFlow;
+  out.labs = { tabId: authTab?.id ?? null, url: authTab?.url || "", authenticated: hasSession };
+  if (!hasSession) {
+    if (authTab?.id != null) {
+      await chrome.tabs.update(authTab.id, { active: true }).catch(() => {});
+      const current = await chrome.tabs.get(authTab.id).catch(() => null);
+      if (Number.isInteger(current?.windowId)) await chrome.windows.update(current.windowId, { focused: true }).catch(() => {});
+    }
+    throw Object.assign(new Error("ยังไม่ได้ล็อกอิน Google Labs — กรุณาล็อกอินที่ https://labs.google/fx แล้วกดเชื่อมต่ออีกครั้ง"), { code: "FLOW_SIGNED_OUT" });
+  }
+
+  // 2) มี session แล้วจึงเปิดแอป Flow; RPC ทุกชนิดจะใช้แท็บนี้เท่านั้น
+  let flowTab = redirectedFlow || await findTab(isFlowAppUrl);
+  if (!flowTab) {
+    flowTab = await chrome.tabs.create({ url: FLOW_URL, active: activate });
+    await waitForTabComplete(flowTab.id, 45_000).catch(() => {});
+    await new Promise((r) => setTimeout(r, FLOW_TAB_WARMUP_MS));
+    flowTab = await chrome.tabs.get(flowTab.id).catch(() => flowTab);
+    out.flow = { tabId: flowTab.id, created: true };
+  } else {
+    if (reload && !redirectedFlow) {
+      await chrome.tabs.reload(flowTab.id).catch(() => {});
+      await waitForTabComplete(flowTab.id, 45_000).catch(() => {});
+      flowTab = await chrome.tabs.get(flowTab.id).catch(() => flowTab);
+    }
+    if (activate) await chrome.tabs.update(flowTab.id, { active: true }).catch(() => {});
+    out.flow = { tabId: flowTab.id, created: Boolean(redirectedFlow) };
+  }
+  if (!isFlowAppUrl(flowTab.url)) throw Object.assign(new Error("เปิด flow.google.com ไม่สำเร็จหลังตรวจ session ของ Google Labs"), { code: "FLOW_WRONG_HOST" });
+  flowTabId = flowTab.id;
+
+  // 3) Gemini
   const gem = await findTab(isGeminiUrl);
   if (!gem) { const t = await chrome.tabs.create({ url: GEMINI_URL, active: false }); await waitForTabComplete(t.id, 30_000).catch(() => {}); state.geminiTabId = t.id; out.gemini = { tabId: t.id, created: true }; }
   else out.gemini = { tabId: gem.id, created: false };
@@ -402,13 +567,10 @@ async function openAllProviders({ activate = false, reload = true } = {}) {
 }
 
 async function flowStatus() {
-  const tab = await findTab(isFlowTabUrl);
+  const [tab, authTab] = await Promise.all([findTab(isFlowAppUrl), findTab(isFlowAuthUrl)]);
   let hasSession = false;
-  try {
-    const rows = (await Promise.all(["labs.google", "flow.google.com"].map((domain) => chrome.cookies.getAll({ domain }).catch(() => [])))).flat();
-    hasSession = rows.some((c) => /^(?:(?:__Secure-|__Host-)?(?:next-auth|authjs)\.session-token)(?:\.\d+)?$/.test(c.name));
-  } catch { /* ไม่มีสิทธิ์ */ }
-  return { tabOpen: !!tab, tabId: tab?.id || null, hasSessionCookie: hasSession, url: tab ? new URL(tab.url).origin : null, onProject: tab ? isOnAnyFlowProject(tab.url) : false, marketing: tab ? isFlowMarketingUrl(tab.url) : false };
+  try { hasSession = await hasFlowSessionCookie(); } catch { /* ไม่มีสิทธิ์ */ }
+  return { tabOpen: !!tab, tabId: tab?.id || null, authTabOpen: !!authTab, hasSessionCookie: hasSession, needsLabsLogin: !hasSession, url: tab ? new URL(tab.url).origin : null, onProject: tab ? isOnAnyFlowProject(tab.url) : false, marketing: tab ? isFlowMarketingUrl(tab.url) : false };
 }
 
 // ---------------------------------------------------------------- lifecycle

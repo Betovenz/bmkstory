@@ -69,18 +69,19 @@ function runBinary(bin, args, ignoreExit = false) {
 }
 
 // ---------------------------------------------------------------- filter graph (ใช้ร่วมกันทั้ง wasm และ binary)
+const HEAD_TRIM = 0.25; // วินาทีแรกของคลิป I2V เป็นเฟดจากภาพนิ่ง (ตัวละครโปร่งแสง) → ตัดทิ้ง
 function buildGraph({ inputs, streams, durations, size, music, musicVolume }) {
   const [w, h] = size;
   const filters = inputs.map((_, i) => {
     const d = durations[i];
-    const v = `[${i}:v:0]trim=start=0:duration=${d},setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p[v${i}]`;
+    const v = `[${i}:v:0]trim=start=${HEAD_TRIM}:end=${d},setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p[v${i}]`;
     const a = streams[i].hasAudio
-      ? `[${i}:a:0]atrim=start=0:duration=${d},asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`
-      : `anullsrc=channel_layout=stereo:sample_rate=44100,atrim=duration=${d},asetpts=PTS-STARTPTS[a${i}]`;
+      ? `[${i}:a:0]atrim=start=${HEAD_TRIM}:end=${d},asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`
+      : `anullsrc=channel_layout=stereo:sample_rate=44100,atrim=duration=${Math.max(0.1, d - HEAD_TRIM)},asetpts=PTS-STARTPTS[a${i}]`;
     return `${v};${a}`;
   });
   const joins = inputs.map((_, i) => `[v${i}][a${i}]`).join("");
-  const total = durations.reduce((s, d) => s + d, 0);
+  const total = durations.reduce((s, d) => s + Math.max(0.1, d - HEAD_TRIM), 0);
   let graph = `${filters.join(";")};${joins}concat=n=${inputs.length}:v=1:a=1[outv][speech]`;
   let audioOut = "[speech]";
   if (music) {
@@ -106,6 +107,8 @@ export async function mergeClips(opts) {
   const engine = opts.engine || (opts.ffmpegPath && fs.existsSync(opts.ffmpegPath) ? "binary" : "wasm");
   if (engine === "binary") return mergeWithBinary({ ...opts, size, musicVolume });
   if (!fs.existsSync(MEDIA_CORE_JS)) throw new Error("ไม่พบ ffmpeg (tools/media-core) และไม่ได้ตั้ง ffmpeg.exe");
+  // .wasm (32 MB) ถูก gitignore — เครื่องใหม่/clone ใหม่ต้องคัดลอกมาเอง ไม่งั้น ENOENT จาก emscripten อ่านไม่รู้เรื่อง
+  if (!fs.existsSync(MEDIA_CORE_WASM)) throw new Error(`ไม่พบ ${MEDIA_CORE_WASM} — คัดลอก media-core.wasm จาก "BMKODE/Project 01/ref/AutoGT/lib/media-core/" มาวาง หรือตั้ง path ffmpeg.exe ในตั้งค่า`);
   const core = await loadCore();
   const work = `/bmk-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   core.FS.mkdir(work);
@@ -172,7 +175,7 @@ export function buildSrt(shots) {
   const ts = (s) => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60), ms = Math.round((s % 1) * 1000); return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")},${String(ms).padStart(3, "0")}`; };
   let t = 0; let n = 0; const lines = [];
   for (const shot of shots) {
-    const d = Number(shot.sec) || 8;
+    const d = Number(shot.video?.seconds) || Number(shot.sec) || 8; // ความยาวจริงที่เจน (โมเดล fixedSeconds = 8)
     const text = String(shot.dialogue || "").trim();
     if (text) { n += 1; lines.push(`${n}\n${ts(t + 0.2)} --> ${ts(t + d - 0.2)}\n${text}\n`); }
     t += d;

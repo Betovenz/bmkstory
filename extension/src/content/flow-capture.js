@@ -4,11 +4,13 @@
 (() => {
   if (window.__BMK_CAPTURE) return;
   window.__BMK_CAPTURE = 1;
-  const WATCH = /aisandbox-pa\.googleapis\.com\/v1\/(video:|projects\/[^/]+\/flowMedia:)|\/batchexecute\?[^ ]*rpcids=(fZytfe|Cs9hYc)/;
+  // batchexecute: MZZa6b = R2V · eb1hJf = I2V (หน้า Flow รุ่น 2026-09-12 ใช้เส้นนี้แทน aisandbox-pa — ดู flow.js)
+  const WATCH = /aisandbox-pa\.googleapis\.com\/v1\/(video:|projects\/[^/]+\/flowMedia:)|\/batchexecute\?[^ ]*rpcids=(fZytfe|Cs9hYc|MZZa6b|eb1hJf)/;
   const scrub = (s) => String(s || "")
     .replace(/"recaptchaToken":"[^"]+"/g, '"recaptchaToken":"…"')
     .replace(/"sessionId":"[^"]+"/g, '"sessionId":"…"')
-    .replace(/(^|&)at=[^&]+/g, "$1at=…");
+    .replace(/(^|&)at=[^&]+/g, "$1at=…")
+    .replace(/0cAFcWe[A-Za-z0-9_-]{40,}/g, "0cAFcWe…"); // reCAPTCHA token ใน f.req
   const post = (url, status, body) => {
     try { window.postMessage({ source: "bmk-capture", url: String(url).slice(0, 300), status, body: scrub(body).slice(0, 30000) }, "*"); } catch { /* ignore */ }
   };

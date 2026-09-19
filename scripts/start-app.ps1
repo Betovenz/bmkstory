@@ -4,6 +4,12 @@
 # - หน้าต่างแอปใช้ Chrome โปรไฟล์แยก (LOCALAPPDATA\BMKODEStoryAppWindow) เพื่อให้เป็น process ของตัวเองที่รอปิดได้
 #   ส่วน Extension / แท็บ Gemini / Flow อยู่ใน Chrome ปกติของคุณตามเดิม (คุยกับ bridge ผ่าน 127.0.0.1)
 
+# The launcher starts inside classic CMD. Force UTF-8 end-to-end so Thai status text remains readable.
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = $utf8
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
+
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $nodePath = (Get-Command node.exe -ErrorAction Stop).Source
 $firstPort = 26262

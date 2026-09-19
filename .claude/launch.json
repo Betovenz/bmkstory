@@ -1,6 +1,13 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "bridge", "runtimeExecutable": "node", "runtimeArgs": ["server/server.mjs"], "port": 26262 }
+    {
+      "name": "bridge",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "server/server.mjs"
+      ],
+      "port": 26262
+    }
   ]
 }

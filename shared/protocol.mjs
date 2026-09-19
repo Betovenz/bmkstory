@@ -9,8 +9,8 @@ export const SERVICE = "bmkode-story";
 
 // version ของ extension ที่ bridge ยอมรับเป็น "ช่วง" ไม่ใช่เท่ากันเป๊ะ (กับดัก ref1 §4.2)
 // bump EXTENSION_VERSION ทุกครั้งที่แก้ extension/ และขยับ manifest.json ให้ตรง
-export const EXTENSION_VERSION = "0.2.8";
-export const EXTENSION_VERSION_MIN = "0.2.2";
+export const EXTENSION_VERSION = "0.3.5"; // 0.3.5 ตรวจ session ที่ labs.google/fx ก่อนเปิดแอป Flow และแจ้งให้ล็อกอินเมื่อยังไม่มี
+export const EXTENSION_VERSION_MIN = "0.3.2"; // 0.3.0 เพิ่ม flow.image.* (อัปโหลด/เจนภาพผ่าน batchexecute ในแท็บ 17/9/2569) — ตัวเก่าเจนภาพไม่ได้แล้ว จึงบังคับอัปเดต
 
 // bridge ฟัง loopback เท่านั้น เลื่อนพอร์ตขึ้นจนกว่าจะว่าง; extension สแกนช่วงเดียวกัน
 export const DEFAULT_PORT = 26262;
@@ -91,6 +91,12 @@ export const ACTION = Object.freeze({
   FLOW_HARVEST_COOKIES: "flow.harvestCookies", // → { cookieHeader } (เฉพาะชื่อ cookie ที่ allowlist; ไม่เก็บลง storage)
   FLOW_MINT_CAPTCHA: "flow.mintCaptcha", // {captchaAction, projectId} → { token } ผ่าน grecaptcha.enterprise ในแท็บจริง
   FLOW_REFRESH_CAPTCHA: "flow.refreshCaptcha",
+  FLOW_VIDEO_SUBMIT: "flow.video.submit",   // {mode, prompt, model, aspect, imageMediaId|imageMediaIds, crop, projectId} → mint VIDEO_GENERATION แล้วยิง batchexecute ในแท็บ Flow → { mediaId }
+  FLOW_VIDEO_POLL: "flow.video.poll",       // {mediaIds} → { items: [{mediaId, status, error, videoUrl}] } (jwpduf)
+  FLOW_MEDIA_URL: "flow.media.url",         // {mediaId} → { videoUrl, imageUrl, status } (as29s)
+  FLOW_IMAGE_UPLOAD: "flow.image.upload",   // {projectId, base64, mime} → mint UPLOAD_IMAGE แล้ว maseQ ในแท็บ → { mediaId, size }
+  FLOW_IMAGE_GENERATE: "flow.image.generate", // {projectId, prompt, model, aspect, referenceMediaIds, seed} → mint IMAGE_GENERATION แล้ว ogiZ0b → { mediaId, url, seed }
+  FLOW_PROJECT_CREATE: "flow.project.create", // {title} → jHPbke ในแท็บ Flow → { projectId } (tRPC createProject ตอบ 404 ตั้งแต่ 17/9/2569)
   PROVIDER_OPEN_ALL: "provider.openAll",     // {activate} → เปิด/ปลุกแท็บ gemini.google.com/app, labs.google/fx, flow.google.com (ต่ออายุ session) // {projectId} → bounce แท็บเพื่อ reset context ของ grecaptcha (serialize)
 });
 
@@ -98,6 +104,7 @@ export const EXTENSION_CAPABILITIES = Object.freeze([
   ACTION.PING, ACTION.STATUS, ACTION.GEMINI_STATUS, ACTION.GEMINI_ENSURE_TAB, ACTION.GEMINI_GENERATE,
   ACTION.GEMINI_ABORT, ACTION.GEMINI_UPLOAD, ACTION.FLOW_STATUS, ACTION.FLOW_ENSURE_TAB,
   ACTION.FLOW_HARVEST_COOKIES, ACTION.FLOW_MINT_CAPTCHA, ACTION.FLOW_REFRESH_CAPTCHA, ACTION.PROVIDER_OPEN_ALL,
+  ACTION.FLOW_VIDEO_SUBMIT, ACTION.FLOW_VIDEO_POLL, ACTION.FLOW_MEDIA_URL, ACTION.FLOW_IMAGE_UPLOAD, ACTION.FLOW_IMAGE_GENERATE, ACTION.FLOW_PROJECT_CREATE,
 ]);
 
 export const PROJECT_STATUS = Object.freeze([

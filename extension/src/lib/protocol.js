@@ -31,6 +31,12 @@ export const ACTION = Object.freeze({
   FLOW_HARVEST_COOKIES: "flow.harvestCookies",
   FLOW_MINT_CAPTCHA: "flow.mintCaptcha",
   FLOW_REFRESH_CAPTCHA: "flow.refreshCaptcha",
+  FLOW_VIDEO_SUBMIT: "flow.video.submit",   // {mode, prompt, model, aspect, imageMediaId|imageMediaIds, crop, projectId} → mint VIDEO_GENERATION แล้วยิง batchexecute ในแท็บ Flow → { mediaId }
+  FLOW_VIDEO_POLL: "flow.video.poll",       // {mediaIds} → { items: [{mediaId, status, error, videoUrl}] } (jwpduf)
+  FLOW_MEDIA_URL: "flow.media.url",         // {mediaId} → { videoUrl, imageUrl, status } (as29s)
+  FLOW_IMAGE_UPLOAD: "flow.image.upload",   // {projectId, base64, mime} → mint UPLOAD_IMAGE แล้ว maseQ ในแท็บ → { mediaId, size }
+  FLOW_IMAGE_GENERATE: "flow.image.generate", // {projectId, prompt, model, aspect, referenceMediaIds, seed} → mint IMAGE_GENERATION แล้ว ogiZ0b → { mediaId, url, seed }
+  FLOW_PROJECT_CREATE: "flow.project.create", // {title} → jHPbke ในแท็บ Flow → { projectId } (tRPC createProject ตอบ 404 ตั้งแต่ 17/9/2569)
   PROVIDER_OPEN_ALL: "provider.openAll",     // {activate} → เปิด/ปลุกแท็บ gemini.google.com/app, labs.google/fx, flow.google.com (ต่ออายุ session)
 });
 
@@ -38,6 +44,7 @@ export const CAPABILITIES = Object.freeze([
   ACTION.PING, ACTION.STATUS, ACTION.GEMINI_STATUS, ACTION.GEMINI_ENSURE_TAB, ACTION.GEMINI_GENERATE,
   ACTION.GEMINI_ABORT, ACTION.GEMINI_UPLOAD, ACTION.FLOW_STATUS, ACTION.FLOW_ENSURE_TAB,
   ACTION.FLOW_HARVEST_COOKIES, ACTION.FLOW_MINT_CAPTCHA, ACTION.FLOW_REFRESH_CAPTCHA, ACTION.PROVIDER_OPEN_ALL,
+  ACTION.FLOW_VIDEO_SUBMIT, ACTION.FLOW_VIDEO_POLL, ACTION.FLOW_MEDIA_URL, ACTION.FLOW_IMAGE_UPLOAD, ACTION.FLOW_IMAGE_GENERATE, ACTION.FLOW_PROJECT_CREATE,
 ]);
 
 export const JOB_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;

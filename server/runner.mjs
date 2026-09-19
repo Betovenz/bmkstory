@@ -8,9 +8,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ACTION } from "../shared/protocol.mjs";
-import { resolveShotModel, buildShotPrompts, buildCharacterSheetPrompt, buildLocationPlatePrompt, shotCharacters, locationKey, locationsNeedingPlates, projectLocations, IMAGE_MODEL } from "../shared/catalog.mjs";
+import { resolveShotModel, DEFAULT_IMAGE_STYLE, buildShotPrompts, buildCharacterSheetPrompt, buildLocationPlatePrompt, buildPropPlatePrompt, shotCharacters, shotProps, projectProps, locationKey, locationsNeedingPlates, projectLocations, IMAGE_MODEL } from "../shared/catalog.mjs";
 import { newId } from "./store.mjs";
 import * as flow from "./flow-client.mjs";
+import * as flowRpc from "./flow-rpc.mjs";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { buildSrt } from "./assemble.mjs";
@@ -65,7 +66,7 @@ export class Runner {
   async createRoom(title, signal) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const s = await this.ensureSession(signal, attempt > 0);
-      try { return await flow.createProject(s.cookieHeader, title, signal); }
+      try { return this.videoTransport() === "rpc" ? await flowRpc.createProject(this.registry, { title, signal }) : await flow.createProject(s.cookieHeader, title, signal); }
       catch (error) {
         if (error?.code !== "FLOW_SIGNED_OUT" || attempt > 0) {
           if (error?.code === "FLOW_SIGNED_OUT") throw Object.assign(new Error(`Flow ปฏิเสธบัญชี ${s.email || "?"} (${error.message}) — เปิด https://flow.google.com ในโปรไฟล์ Chrome ที่ติดตั้ง Extension, ล็อกอินบัญชีที่ใช้ Flow ได้ แล้วกด "รีเฟรชสถานะ"`), { code: "FLOW_SIGNED_OUT" });
@@ -95,6 +96,41 @@ export class Runner {
     const next = (this.mintChain || Promise.resolve()).catch(() => {}).then(run);
     this.mintChain = next.catch(() => {});
     return next;
+  }
+
+  // งานที่ต้อง mint reCAPTCHA เอง (rpc submit) เข้าคิวเดียวกับ mint() และเคารพช่วงพัก reCAPTCHA
+  async serialMint(signal, fn) {
+    const run = async () => {
+      if (signal?.aborted) throw Object.assign(new Error("หยุดโดยผู้ใช้"), { code: "ABORTED" });
+      const wait = (this.captchaCooldownUntil || 0) - Date.now();
+      if (wait > 0) await sleep(wait, signal);
+      const out = await fn();
+      await sleep(500);
+      return out;
+    };
+    const next = (this.mintChain || Promise.resolve()).catch(() => {}).then(run);
+    this.mintChain = next.catch(() => {});
+    return next;
+  }
+  // เส้นทางส่งวิดีโอ/ภาพ: settings.videoTransport = "rpc" | "rest" (ค่าเริ่มต้น rpc) — 17/9/2569 ภาพและอัปโหลดใช้เส้นเดียวกับวิดีโอ
+  videoTransport() {
+    const v = String(this.store.data.settings.videoTransport || "rpc").toLowerCase();
+    return v === "rest" ? "rest" : "rpc";
+  }
+  // อัปโหลด/เจน/รอภาพ ตาม transport — rpc = batchexecute ในแท็บ Flow ผ่าน extension (mint token ในแท็บเอง, ทีละงานผ่าน serialMint)
+  //   rest = aisandbox-pa ตรง (flow-client.mjs; ใช้ไม่ได้ตั้งแต่ Flow ย้ายภาพมา batchexecute — เก็บไว้สลับกลับได้)
+  async uploadImage(sess, projectId, bytes, signal) {
+    if (this.videoTransport() === "rpc") return this.serialMint(signal, () => flowRpc.uploadImage(this.registry, { projectId, bytes, signal }));
+    return flow.uploadImageBytes(sess.accessToken, projectId, bytes, signal);
+  }
+  async generateImage(sess, { projectId, prompt, aspect = "portrait", referenceMediaIds = [], seed, signal }) {
+    if (this.videoTransport() === "rpc") return this.serialMint(signal, () => flowRpc.generateImage(this.registry, { projectId, prompt, aspect, model: IMAGE_MODEL, referenceMediaIds, seed, signal }));
+    const token = await this.mint(flow.RECAPTCHA_ACTION_IMAGE, projectId, signal);
+    return flow.generateImage({ accessToken: sess.accessToken, projectId, recaptchaToken: token, prompt, aspect, model: IMAGE_MODEL, referenceMediaIds, seed, signal });
+  }
+  async waitForImage(sess, { projectId, checkpoint, signal, onTick }) {
+    if (checkpoint.transport === "rpc" || (this.videoTransport() === "rpc" && !checkpoint.transport)) return flowRpc.waitForImage(this.registry, { projectId, checkpoint, signal, onTick });
+    return flow.waitForImage({ cookieHeader: sess.cookieHeader, checkpoint, signal, onTick });
   }
 
   // refresh หน้า Flow (เพื่อ reCAPTCHA context ใหม่) — รวมคำขอซ้อนกันเป็นครั้งเดียว และไม่ refresh ถี่กว่า 45 วิ
@@ -249,10 +285,9 @@ export class Runner {
     const projectId = this.characterRoomId;
     const prompt = buildCharacterSheetPrompt(character);
     let referenceMediaIds = [];
-    if (character.referenceFile && fs.existsSync(character.referenceFile)) referenceMediaIds = [await flow.uploadImageBytes(s.accessToken, projectId, fs.readFileSync(character.referenceFile), signal)];
-    const token = await this.mint(flow.RECAPTCHA_ACTION_IMAGE, projectId, signal);
-    const accepted = await flow.generateImage({ accessToken: s.accessToken, projectId, recaptchaToken: token, prompt, aspect: "threeFour", model: IMAGE_MODEL, referenceMediaIds, signal });
-    const done = await flow.waitForImage({ cookieHeader: s.cookieHeader, checkpoint: accepted, signal });
+    if (character.referenceFile && fs.existsSync(character.referenceFile)) referenceMediaIds = [await this.uploadImage(s, projectId, fs.readFileSync(character.referenceFile), signal)];
+    const accepted = await this.generateImage(s, { projectId, prompt, aspect: "threeFour", referenceMediaIds, signal });
+    const done = await this.waitForImage(s, { projectId: projectId, checkpoint: accepted, signal });
     const dl = await flow.downloadMedia(done.url, "image", signal);
     const dir = path.join(this.mediaDir, "characters"); fs.mkdirSync(dir, { recursive: true });
     const name = `${character.id}-${Date.now()}${dl.ext}`;
@@ -281,7 +316,7 @@ export class Runner {
       const file = forceNames.has(c.name) ? null : this.characterFile(c); // force = ไม่ชอบดีไซน์ → เจน sheet ใหม่ทับของเดิม
       if (file) {
         this.progress(project, null, "character", `อัปโหลด sheet ${c.name}`);
-        charRefs.set(c.name, await flow.uploadImageBytes(s.accessToken, roomId, fs.readFileSync(file), sig));
+        charRefs.set(c.name, await this.uploadImage(s, roomId, fs.readFileSync(file), sig));
         return;
       }
       this.progress(project, null, "character", `สร้าง sheet ${c.name}…`);
@@ -289,10 +324,9 @@ export class Runner {
       const prompt = buildCharacterSheetPrompt({ ...c, style: project.imageStyle }, project);
       const result = await this.runStep({ project, shot: { n: `ตัวละคร ${c.name}` }, kind: "image", roomRef: { id: roomId }, signal: sig, attempt: async (rid) => {
         const sess = await this.ensureSession(sig);
-        const token = await this.mint(flow.RECAPTCHA_ACTION_IMAGE, rid, sig);
-        const accepted = await flow.generateImage({ accessToken: sess.accessToken, projectId: rid, recaptchaToken: token, prompt, aspect: "threeFour", model: IMAGE_MODEL, signal: sig });
+        const accepted = await this.generateImage(sess, { projectId: rid, prompt, aspect: "threeFour", signal: sig });
         try {
-          const done = await flow.waitForImage({ cookieHeader: sess.cookieHeader, checkpoint: accepted, signal: sig });
+          const done = await this.waitForImage(sess, { projectId: rid, checkpoint: accepted, signal: sig });
           const dl = await flow.downloadMedia(done.url, "image", sig);
           const dir = path.join(this.mediaDir, "characters"); fs.mkdirSync(dir, { recursive: true });
           const existing = c.characterId ? null : this.store.data.characters.find((x) => x.name.trim().toLowerCase() === String(c.name).trim().toLowerCase());
@@ -304,11 +338,11 @@ export class Runner {
       } });
       // เก็บเข้าคลัง (สร้างรายการใหม่ถ้ายังไม่มี) และผูกกับโปรเจกต์
       let stored = this.store.data.characters.find((x) => x.id === result.id);
-      if (!stored) { stored = { id: result.id, name: c.name, look: c.look || "", style: project.imageStyle || "3D Pixar", voice: c.voice || "", createdAt: new Date().toISOString() }; this.store.data.characters.push(stored); }
+      if (!stored) { stored = { id: result.id, name: c.name, look: c.look || "", size: c.size || "", palette: c.palette || "", style: project.imageStyle || DEFAULT_IMAGE_STYLE, voice: c.voice || "", createdAt: new Date().toISOString() }; this.store.data.characters.push(stored); }
       Object.assign(stored, { sheetFile: result.sheetFile, sheetUrl: result.sheetUrl, sheetMediaId: result.mediaId, sheetProjectId: result.roomId, updatedAt: new Date().toISOString() });
       c.characterId = stored.id; c.sheetUrl = result.sheetUrl; c.sheetFile = result.sheetFile;
       if (result.roomId === roomId) charRefs.set(c.name, result.mediaId);
-      else charRefs.set(c.name, await flow.uploadImageBytes(s.accessToken, roomId, fs.readFileSync(result.sheetFile), sig));
+      else charRefs.set(c.name, await this.uploadImage(s, roomId, fs.readFileSync(result.sheetFile), sig));
       this.store.saveSoon();
       this.log(`character sheet "${c.name}" เสร็จ → ${result.sheetUrl}`, "info", { projectId: project.id });
       } catch (e) {
@@ -338,7 +372,7 @@ export class Runner {
       if (!loc) { loc = { key: g.key, name: g.name, look: g.look || "" }; project.locations.push(loc); }
       if (!force && loc.file && fs.existsSync(loc.file)) {
         this.progress(project, null, "location", `อัปโหลดฉาก ${loc.name}`);
-        try { locRefs.set(g.key, await flow.uploadImageBytes(s.accessToken, roomId, fs.readFileSync(loc.file), sig)); }
+        try { locRefs.set(g.key, await this.uploadImage(s, roomId, fs.readFileSync(loc.file), sig)); }
         catch (e) { this.log(`อัปโหลดภาพฉาก "${loc.name}" ไม่ได้: ${e.message}`, "warn", { projectId: project.id }); }
         return;
       }
@@ -349,17 +383,16 @@ export class Runner {
       const idx = project.locations.indexOf(loc) + 1;
       const result = await this.runStep({ project, shot: { n: `ฉาก ${loc.name}` }, kind: "image", roomRef: { id: roomId }, signal: sig, attempt: async (rid) => {
         const sess = await this.ensureSession(sig);
-        const token = await this.mint(flow.RECAPTCHA_ACTION_IMAGE, rid, sig);
-        const accepted = await flow.generateImage({ accessToken: sess.accessToken, projectId: rid, recaptchaToken: token, prompt, aspect, model: IMAGE_MODEL, signal: sig });
+        const accepted = await this.generateImage(sess, { projectId: rid, prompt, aspect, signal: sig });
         try {
-          const done = await flow.waitForImage({ cookieHeader: sess.cookieHeader, checkpoint: accepted, signal: sig });
+          const done = await this.waitForImage(sess, { projectId: rid, checkpoint: accepted, signal: sig });
           const saved = await this.saveMedia(project, "locations", `loc-${String(idx).padStart(2, "0")}-${Date.now()}`, done.url, "image", sig);
           return { mediaId: done.mediaId, file: saved.file, url: saved.url, roomId: rid };
         } catch (error) { error.accepted = true; throw error; }
       } });
       Object.assign(loc, { file: result.file, url: result.url, mediaId: result.mediaId, roomId: result.roomId, at: new Date().toISOString() });
       if (result.roomId === roomId) locRefs.set(g.key, result.mediaId);
-      else { try { locRefs.set(g.key, await flow.uploadImageBytes(s.accessToken, roomId, fs.readFileSync(result.file), sig)); } catch { /* ไม่มี ref ก็เจนต่อได้ */ } }
+      else { try { locRefs.set(g.key, await this.uploadImage(s, roomId, fs.readFileSync(result.file), sig)); } catch { /* ไม่มี ref ก็เจนต่อได้ */ } }
       this.store.saveSoon();
       this.log(`ภาพฉากอ้างอิง "${loc.name}" เสร็จ → ${loc.url}`, "info", { projectId: project.id });
       } catch (e) {
@@ -368,6 +401,52 @@ export class Runner {
       } finally { itemDone(); project.runtime.busyItems = (project.runtime.busyItems || []).filter((k) => k !== itemKey); this.onProgress?.({ projectId: project.id, shotId: null, kind: "item", stage: "done" }); }
     });
     this.progress(project, null, "location", "done");
+  }
+
+  // ภาพอ้างอิง prop (set piece) ต่อชิ้น: มีไฟล์แล้ว → อัปโหลดเข้าห้อง; ยังไม่มี → สร้างในห้องนี้ (ฟรี, NARWHAL) — แนบให้ storyboard ทุกช็อตที่ใช้ชิ้นนั้น
+  async ensureProjectProps(project, roomId, signal, propRefs, { keys = null, force = false } = {}) {
+    const s = await this.ensureSession(signal);
+    const all = projectProps(project);
+    const groups = keys ? all.filter((g) => keys.includes(g.key)) : all.filter((g) => g.shots.length >= 1 || (g.file && fs.existsSync(g.file)));
+    project.props = project.props || [];
+    await this.waves(groups, this.parallel("image", project), async (g) => {
+      const itemKey = `${project.id}#props:${g.key}`;
+      const { signal: sig, done: itemDone } = this.itemSignal(itemKey, signal);
+      (project.runtime.busyItems ||= []).push(itemKey); this.onProgress?.({ projectId: project.id, shotId: null, kind: "item", stage: "start" });
+      try {
+      if (sig.aborted) throw Object.assign(new Error("หยุดโดยผู้ใช้"), { code: "ABORTED" });
+      let prop = project.props.find((x) => x.key === g.key);
+      if (!prop) { prop = { key: g.key, name: g.name, look: g.look || "", palette: g.palette || "", size: g.size || "", scene: g.scene || "" }; project.props.push(prop); }
+      if (!force && prop.file && fs.existsSync(prop.file)) {
+        this.progress(project, null, "location", `อัปโหลด prop ${prop.name}`);
+        try { propRefs.set(g.key, await this.uploadImage(s, roomId, fs.readFileSync(prop.file), sig)); }
+        catch (e) { this.log(`อัปโหลดภาพ prop "${prop.name}" ไม่ได้: ${e.message}`, "warn", { projectId: project.id }); }
+        return;
+      }
+      this.progress(project, null, "location", `สร้างภาพอ้างอิง prop ${prop.name}…`);
+      this.log(`สร้างภาพอ้างอิง prop "${prop.name}" (ใช้ในช็อต ${g.shots.join(", ") || "-"}) ในห้อง ${roomId}`, "info", { projectId: project.id });
+      const prompt = buildPropPlatePrompt(prop, project);
+      const aspect = project.aspect === "16:9" ? "landscape" : "portrait";
+      const idx = project.props.indexOf(prop) + 1;
+      const result = await this.runStep({ project, shot: { n: `prop ${prop.name}` }, kind: "image", roomRef: { id: roomId }, signal: sig, attempt: async (rid) => {
+        const sess = await this.ensureSession(sig);
+        const accepted = await this.generateImage(sess, { projectId: rid, prompt, aspect, signal: sig });
+        try {
+          const done = await this.waitForImage(sess, { projectId: rid, checkpoint: accepted, signal: sig });
+          const saved = await this.saveMedia(project, "props", `prop-${String(idx).padStart(2, "0")}-${Date.now()}`, done.url, "image", sig);
+          return { mediaId: done.mediaId, file: saved.file, url: saved.url, roomId: rid };
+        } catch (error) { error.accepted = true; throw error; }
+      } });
+      Object.assign(prop, { file: result.file, url: result.url, mediaId: result.mediaId, roomId: result.roomId, at: new Date().toISOString() });
+      if (result.roomId === roomId) propRefs.set(g.key, result.mediaId);
+      else { try { propRefs.set(g.key, await this.uploadImage(s, roomId, fs.readFileSync(result.file), sig)); } catch { /* ไม่มี ref ก็เจนต่อได้ */ } }
+      this.store.saveSoon();
+      this.log(`ภาพอ้างอิง prop "${prop.name}" เสร็จ → ${prop.url}`, "info", { projectId: project.id });
+      } catch (e) {
+        if (e?.code === "ABORTED" && !signal.aborted) { this.log(`ข้าม prop "${g.name}" — ผู้ใช้กดหยุดเฉพาะชิ้นนี้`, "warn", { projectId: project.id }); return; }
+        throw e;
+      } finally { itemDone(); project.runtime.busyItems = (project.runtime.busyItems || []).filter((k) => k !== itemKey); this.onProgress?.({ projectId: project.id, shotId: null, kind: "item", stage: "done" }); }
+    });
   }
 
   // สร้าง sheet ของทุกตัวในโปรเจกต์ล่วงหน้า (ปุ่มในตาราง Shot) — ใช้ห้องของโปรเจกต์ถ้ามี ไม่งั้นเปิดห้องให้
@@ -413,7 +492,9 @@ export class Runner {
     await this.registry.command(ACTION.FLOW_ENSURE_TAB, { projectId: project.runtime.flowProjectId, activate: true }, { timeoutMs: 120_000, signal });
     const refs = new Map();
     await this.ensureProjectLocations(project, project.runtime.flowProjectId, signal, refs, { keys, force });
-    return [...refs.keys()];
+    const propRefs = new Map();
+    await this.ensureProjectProps(project, project.runtime.flowProjectId, signal, propRefs, { keys, force });
+    return [...refs.keys(), ...propRefs.keys()];
   }
 
   // ---------------------------------------------------------------- queue / lanes
@@ -484,17 +565,24 @@ export class Runner {
       // ---- ขั้นสถานที่: ภาพฉากอ้างอิงต่อสถานที่ (ใช้ ≥ 2 ช็อต) แนบให้ storyboard ทุกช็อตในที่นั้น → ฉากเดียวกันหน้าตาเหมือนกันทุกคลิป
       const locRefs = new Map(); // locationKey -> mediaId ในห้องปัจจุบัน
       await this.ensureProjectLocations(project, roomRef.id, signal, locRefs);
+      const propRefs = new Map(); // propKey -> mediaId ในห้องปัจจุบัน
+      await this.ensureProjectProps(project, roomRef.id, signal, propRefs);
       const uploadRefs = async (roomId) => {
-        charRefs.clear(); locRefs.clear();
+        charRefs.clear(); locRefs.clear(); propRefs.clear();
+        for (const x of project.props || []) {
+          if (!(x.file && fs.existsSync(x.file))) continue;
+          try { propRefs.set(x.key, await this.uploadImage(s, roomId, fs.readFileSync(x.file), signal)); }
+          catch (e) { this.log(`อัปโหลดภาพ prop "${x.name}" ไม่ได้: ${e.message}`, "warn", { projectId: project.id }); }
+        }
         for (const c of project.characters || []) {
           const file = this.characterFile(c);
           if (!file) continue;
-          try { charRefs.set(c.name, await flow.uploadImageBytes(s.accessToken, roomId, fs.readFileSync(file), signal)); }
+          try { charRefs.set(c.name, await this.uploadImage(s, roomId, fs.readFileSync(file), signal)); }
           catch (e) { this.log(`อัปโหลด sheet ของ ${c.name} ไม่ได้: ${e.message}`, "warn", { projectId: project.id }); }
         }
         for (const l of project.locations || []) {
           if (!(l.file && fs.existsSync(l.file))) continue;
-          try { locRefs.set(l.key, await flow.uploadImageBytes(s.accessToken, roomId, fs.readFileSync(l.file), signal)); }
+          try { locRefs.set(l.key, await this.uploadImage(s, roomId, fs.readFileSync(l.file), signal)); }
           catch (e) { this.log(`อัปโหลดภาพฉาก "${l.name}" ไม่ได้: ${e.message}`, "warn", { projectId: project.id }); }
         }
       };
@@ -516,7 +604,7 @@ export class Runner {
         if (shot.image?.status === "done" && shot.image.file && fs.existsSync(shot.image.file) && shot.image.roomId !== roomRef.id) {
           // ภาพมีอยู่แล้วแต่อยู่คนละห้อง/บัญชี → อัปโหลดไฟล์เดิมเข้าห้องนี้ (mediaId ข้ามห้องไม่ได้) ไม่ต้องเจนใหม่
           const sess = await this.ensureSession(signal);
-          shot.image.mediaId = await flow.uploadImageBytes(sess.accessToken, roomRef.id, fs.readFileSync(shot.image.file), signal);
+          shot.image.mediaId = await this.uploadImage(sess, roomRef.id, fs.readFileSync(shot.image.file), signal);
           shot.image.roomId = roomRef.id;
           this.store.saveSoon();
         }
@@ -526,22 +614,22 @@ export class Runner {
           const sess = await this.ensureSession(signal);
           const refs = shotCharacters(project, shot).map((c) => charRefs.get(c.name)).filter(Boolean);
           if (locRef) refs.push(locRef); // ภาพฉากอ้างอิง (prompt อ้างเป็น reference image N+1)
+          const attachedProps = [];
+          for (const pr of shotProps(project, shot)) { const ref = propRefs.get(pr.key); if (ref) { refs.push(ref); attachedProps.push(pr.key); } }
           const prevRef = prevShot?.image?.status === "done" && prevShot.image.roomId === roomId && prevShot.image.mediaId ? prevShot.image.mediaId : null;
           if (prevRef) refs.push(prevRef);
-          const prompts = buildShotPrompts(project, shot, { locationPlate: Boolean(locRef), prevFrame: Boolean(prevRef), mode: model.mode });
+          const prompts = buildShotPrompts(project, shot, { locationPlate: Boolean(locRef), propPlates: attachedProps, prevFrame: Boolean(prevRef), mode: model.mode });
           if (!refs.length && charRefs.size) this.log(`ช็อต ${shot.n}: ชื่อตัวละครในช็อตไม่ตรงกับตัวละครของโปรเจกต์ (${(shot.characters || []).join(", ") || "-"}) — ไม่มี sheet แนบ`, "warn", { projectId: project.id });
-          let checkpoint = shot.image.pendingMediaName && shot.image.roomId === roomId ? { pendingMediaName: shot.image.pendingMediaName, mediaId: shot.image.mediaId } : null;
+          let checkpoint = shot.image.pendingMediaName && shot.image.roomId === roomId ? { pendingMediaName: shot.image.pendingMediaName, mediaId: shot.image.mediaId, transport: shot.image.transport || "rest" } : null;
           if (!checkpoint) {
             this.progress(project, shot, "image", "mint captcha…");
-            const token = await this.mint(flow.RECAPTCHA_ACTION_IMAGE, roomId, signal);
-            this.progress(project, shot, "image", "submit…");
-            checkpoint = await flow.generateImage({ accessToken: sess.accessToken, projectId: roomId, recaptchaToken: token, prompt: prompts.imagePrompt, aspect, model: IMAGE_MODEL, referenceMediaIds: refs, seed: shot.imageSeed, signal });
-            Object.assign(shot.image, { pendingMediaName: checkpoint.pendingMediaName, mediaId: checkpoint.mediaId, roomId, seed: checkpoint.seed });
+            checkpoint = await this.generateImage(sess, { projectId: roomId, prompt: prompts.imagePrompt, aspect, referenceMediaIds: refs, seed: shot.imageSeed, signal });
+            Object.assign(shot.image, { pendingMediaName: checkpoint.pendingMediaName, mediaId: checkpoint.mediaId, roomId, seed: checkpoint.seed, transport: checkpoint.transport || "rest" });
             this.store.saveSoon();
           }
           try {
             this.progress(project, shot, "image", "poll…");
-            const done = await flow.waitForImage({ cookieHeader: sess.cookieHeader, checkpoint, signal, onTick: () => this.progress(project, shot, "image", "poll…") });
+            const done = await this.waitForImage(sess, { projectId: roomId, checkpoint, signal, onTick: () => this.progress(project, shot, "image", "poll…") });
             this.progress(project, shot, "image", "download…");
             const saved = await this.saveMedia(project, "storyboard", `shot-${String(shot.n).padStart(2, "0")}-${Date.now()}`, done.url, "image", signal);
             return { mediaId: done.mediaId, url: saved.url, file: saved.file, roomId };
@@ -557,30 +645,44 @@ export class Runner {
         const locRef = locRefs.get(locationKey(shot.scene)) || null;
         const model = modelOf(shot);
         if (shot.video?.status === "done" && shot.video.file && fs.existsSync(shot.video.file)) return;
-        shot.video = { status: "running", startedAt: Date.now(), model: model.model, mode: model.mode };
+        shot.video = { status: "running", startedAt: Date.now(), model: model.model, mode: model.mode, seconds: model.seconds };
         const video = await this.runStep({ project, shot, kind: "video", roomRef, signal, attempt: async (roomId) => {
           const sess = await this.ensureSession(signal);
           // ถ้าสลับห้อง ภาพต้องถูกอัปโหลดใหม่เข้าห้องนี้ (mediaId ข้ามห้องไม่ได้)
           let imageMediaId = shot.image.mediaId;
-          if (shot.image.roomId !== roomId) { imageMediaId = await flow.uploadImageBytes(sess.accessToken, roomId, fs.readFileSync(shot.image.file), signal); shot.image.mediaId = imageMediaId; shot.image.roomId = roomId; shot.video.pendingMediaName = null; }
-          let checkpoint = shot.video.pendingMediaName && shot.video.roomId === roomId ? { pendingMediaName: shot.video.pendingMediaName } : null;
+          if (shot.image.roomId !== roomId) { imageMediaId = await this.uploadImage(sess, roomId, fs.readFileSync(shot.image.file), signal); shot.image.mediaId = imageMediaId; shot.image.roomId = roomId; shot.video.pendingMediaName = null; }
+          // transport: "rpc" (ค่าเริ่มต้น) = batchexecute ในแท็บ Flow ผ่าน extension (flow-rpc.mjs) · "rest" = aisandbox-pa ตรง (flow-client.mjs; ถูก 403 reCAPTCHA ตั้งแต่ 14/9/2569)
+          const transport = this.videoTransport();
+          let checkpoint = shot.video.pendingMediaName && shot.video.roomId === roomId ? { pendingMediaName: shot.video.pendingMediaName, transport: shot.video.transport || "rest" } : null;
           if (!checkpoint) {
             // I2V (Frames to Video): storyboard = เฟรมแรกจริง; ถ้า Flow ปฏิเสธโมเดล I2V → R2V ด้วย storyboard เป็น reference
             const useI2V = model.mode === "i2v" && !shot.videoForceR2V;
             const videoModel = useI2V ? model.model : (model.fallback || model.model);
             const prompts = buildShotPrompts(project, shot, { locationPlate: Boolean(locRef), mode: useI2V ? "i2v" : "r2v" });
-            this.progress(project, shot, "video", "mint captcha…");
-            const token = await this.mint(flow.RECAPTCHA_ACTION_VIDEO, roomId, signal);
-            this.progress(project, shot, "video", `submit ${useI2V ? "I2V" : "R2V"}…`);
-            checkpoint = useI2V
-              ? await flow.submitI2V({ accessToken: sess.accessToken, projectId: roomId, recaptchaToken: token, prompt: prompts.videoPrompt, videoModel, aspect, startImageMediaId: imageMediaId, seed: shot.videoSeed, signal })
-              : await flow.submitR2V({ accessToken: sess.accessToken, projectId: roomId, recaptchaToken: token, prompt: prompts.videoPrompt, videoModel, aspect, referenceMediaIds: [imageMediaId], seed: shot.videoSeed, signal });
-            Object.assign(shot.video, { pendingMediaName: checkpoint.pendingMediaName, workflowId: checkpoint.workflowId, roomId, seed: checkpoint.seed, mode: useI2V ? "i2v" : "r2v", model: videoModel });
+            if (transport === "rpc") {
+              // mint + submit ทำในแท็บ Flow ทีเดียว (ห่างกัน < 1 วิ เหมือนกดมือ) — เข้าคิวเดียวกับ mint() เพื่อไม่ให้หลายงานแย่งแท็บพร้อมกัน
+              const crop = useI2V ? flowRpc.cropForFile(shot.image.file, aspect === "landscape" ? "landscape" : "portrait") : null;
+              this.progress(project, shot, "video", `mint + submit ${useI2V ? "I2V" : "R2V"} (ในแท็บ Flow)…`);
+              checkpoint = await this.serialMint(signal, () => flowRpc.submitVideo(this.registry, { mode: useI2V ? "i2v" : "r2v", prompt: prompts.videoPrompt, model: videoModel, aspect: aspect === "landscape" ? "landscape" : "portrait", imageMediaId, crop, projectId: roomId, signal }));
+              this.lastMint = { url: checkpoint.mintUrl || "", onProject: true, at: Date.now() };
+              Object.assign(shot.video, { pendingMediaName: checkpoint.pendingMediaName, workflowId: checkpoint.workflowId, roomId, seed: null, mode: useI2V ? "i2v" : "r2v", model: videoModel, transport: "rpc" });
+            } else {
+              this.progress(project, shot, "video", "mint captcha…");
+              const token = await this.mint(flow.RECAPTCHA_ACTION_VIDEO, roomId, signal);
+              this.progress(project, shot, "video", `submit ${useI2V ? "I2V" : "R2V"}…`);
+              checkpoint = useI2V
+                ? await flow.submitI2V({ accessToken: sess.accessToken, projectId: roomId, recaptchaToken: token, prompt: prompts.videoPrompt, videoModel, aspect, startImageMediaId: imageMediaId, seed: shot.videoSeed, signal })
+                : await flow.submitR2V({ accessToken: sess.accessToken, projectId: roomId, recaptchaToken: token, prompt: prompts.videoPrompt, videoModel, aspect, referenceMediaIds: [imageMediaId], seed: shot.videoSeed, signal });
+              checkpoint.transport = "rest";
+              Object.assign(shot.video, { pendingMediaName: checkpoint.pendingMediaName, workflowId: checkpoint.workflowId, roomId, seed: checkpoint.seed, mode: useI2V ? "i2v" : "r2v", model: videoModel, transport: "rest" });
+            }
             this.store.saveSoon();
           }
           try {
             this.progress(project, shot, "video", "poll…");
-            const done = await flow.waitForVideo({ accessToken: sess.accessToken, cookieHeader: sess.cookieHeader, projectId: roomId, checkpoint, signal, onTick: (st) => this.progress(project, shot, "video", `poll… ${st ? st.replace("MEDIA_GENERATION_STATUS_", "").toLowerCase() : ""}`) });
+            const done = checkpoint.transport === "rpc"
+              ? await flowRpc.waitForVideo(this.registry, { projectId: roomId, checkpoint, signal, onTick: (st) => this.progress(project, shot, "video", `poll… ${st || ""}`) })
+              : await flow.waitForVideo({ accessToken: sess.accessToken, cookieHeader: sess.cookieHeader, projectId: roomId, checkpoint, signal, onTick: (st) => this.progress(project, shot, "video", `poll… ${st ? st.replace("MEDIA_GENERATION_STATUS_", "").toLowerCase() : ""}`) });
             this.progress(project, shot, "video", "download…");
             const saved = await this.saveMedia(project, "shots", `shot-${String(shot.n).padStart(2, "0")}-${Date.now()}`, done.url, "video", signal);
             return { mediaId: done.mediaId, url: saved.url, file: saved.file, roomId, durationSeconds: saved.durationSeconds, videoGenerationMode: done.videoGenerationMode };
@@ -590,7 +692,8 @@ export class Runner {
         this.log(`ช็อต ${shot.n} · วิดีโอเสร็จ ${Math.round(shot.video.ms / 1000)}s (${model.label}${video.durationSeconds ? ` · ${video.durationSeconds.toFixed(1)}s` : ""})`, "info", { projectId: project.id });
       };
 
-      const lanes = Math.min(par, parVideo);
+      let lanes = Math.min(par, parVideo);
+      if (lanes > 1 && project.shots.some((sh) => String(sh.end || "").trim())) { lanes = 1; this.log("แผนมีตำแหน่ง start/end → เจนทีละช็อต (พร้อมกัน 1) เพื่อแนบเฟรมช็อตก่อนหน้าเป็น reference ให้ต่อเนื่อง", "info", { projectId: project.id }); }
       if (pending.length) this.log(`เจน ${pending.length} ช็อต ทีละช็อต (ภาพ→วิดีโอ) พร้อมกันครั้งละ ${lanes}`, "info", { projectId: project.id });
       for (const sh of pending) if (sh.prepFocus) sh.prep = "รอเจนภาพ · รอคิว…";
       // เจนทีละช็อต: ภาพ → วิดีโอ ของช็อตนั้นให้จบ แล้วค่อยช็อตถัดไป — พร้อมกันได้ครั้งละ `lanes` ช็อต (พร้อมกัน 1 = เรียงลำดับล้วน และแนบเฟรมช็อตก่อนหน้าเป็น reference ได้)
@@ -642,7 +745,9 @@ export class Runner {
     project.runtime = project.runtime || {};
     project.runtime.assembleStage = `กำลังประกอบ ${clips.length} คลิป (${method})…`;
     this.onProgress?.({ projectId: project.id, shotId: null, kind: "project", stage: "assembling" });
-    const total = clips.reduce((sum, s) => sum + (Number(s.sec) || 8), 0);
+    // ความยาวจริงของคลิป = ที่โมเดลเจน (โมเดล fixedSeconds ให้ 8 วิ แม้แผนวาง 4/6) — ไม่ใช่ shot.sec ของแผน
+    const clipSec = (s) => Number(s.video?.seconds) || Number(s.sec) || 8;
+    const total = clips.reduce((sum, s) => sum + clipSec(s), 0);
     const stamp = Date.now();
     const srtText = buildSrt(project.shots);
     const srt = srtText ? this.fileFor(project, "final", `final-${stamp}.srt`) : null;
@@ -659,7 +764,7 @@ export class Runner {
         const { file, url } = this.fileFor(project, "final", `final-${stamp}${aspect === "16:9" ? "-16x9" : ""}.mp4`);
         project.runtime.assembleStage = `ffmpeg ${aspect}: ${clips.length} คลิป${music ? " + เพลง" : ""}…`;
         this.onProgress?.({ projectId: project.id, shotId: null, kind: "project", stage: "assembling" });
-        const r = await this.runFfmpegWorker({ clips: clips.map((c) => ({ file: c.video.file, seconds: c.sec })), output: file, aspect, music: music ? { file: music.file, volume: music.volume ?? settings.musicVolume ?? 0.18 } : null, ffmpegPath: settings.ffmpegPath || "", engine: settings.ffmpegPath && fs.existsSync(settings.ffmpegPath) ? "binary" : "wasm" }, signal, project);
+        const r = await this.runFfmpegWorker({ clips: clips.map((c) => ({ file: c.video.file, seconds: clipSec(c) })), output: file, aspect, music: music ? { file: music.file, volume: music.volume ?? settings.musicVolume ?? 0.18 } : null, ffmpegPath: settings.ffmpegPath || "", engine: settings.ffmpegPath && fs.existsSync(settings.ffmpegPath) ? "binary" : "wasm" }, signal, project);
         outputs[aspect] = { file, url, ...r };
       }
       const primary = outputs[exports[0]];
@@ -674,7 +779,7 @@ export class Runner {
       }
       const s = await this.ensureSession(signal);
       this.log(`ประกอบ ${clips.length} คลิปด้วย Flow concat…`, "info", { projectId: project.id });
-      const result = await flow.concatenateVideos({ accessToken: s.accessToken, cookieHeader: s.cookieHeader, clips: clips.map((c) => ({ mediaId: c.video.mediaId, seconds: c.sec })), signal });
+      const result = await flow.concatenateVideos({ accessToken: s.accessToken, cookieHeader: s.cookieHeader, clips: clips.map((c) => ({ mediaId: c.video.mediaId, seconds: clipSec(c) })), signal });
       const { file, url } = this.fileFor(project, "final", `final-${stamp}.mp4`);
       if (result.bytes) fs.writeFileSync(file, result.bytes);
       else { const dl = await flow.downloadMedia(result.url, "video", signal); fs.writeFileSync(file, dl.bytes); }

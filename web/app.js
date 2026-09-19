@@ -2,8 +2,8 @@
 // ไม่มี state สำคัญใน localStorage; ?mock=1 = ใช้ fixture ใน mock-state.js เพื่อดูหน้าจอ (ไม่ต่อ bridge)
 import { MSG } from "/shared/protocol.mjs";
 import {
-  KINDS, PLATFORMS, IMAGE_STYLES, TONES, VOICES, VIDEO_FAMILIES, VIDEO_MODES, SHOT_SECONDS, PLANNER_QUICK_PROMPTS, LANGUAGES,
-  lengthOptions, estimateCredits, dialogueLimits, resolveShotModel, parsePlanFromText, buildBriefPrompt, buildShotPrompts, videoFamily, voiceProfile, shotSpeaker, projectLocations,
+  KINDS, PLATFORMS, IMAGE_STYLES, DEFAULT_IMAGE_STYLE, TONES, VOICES, VIDEO_FAMILIES, VIDEO_MODES, SHOT_SECONDS, PLANNER_QUICK_PROMPTS, LANGUAGES,
+  lengthOptions, estimateCredits, dialogueLimits, resolveShotModel, shotSeconds, styleSpec, registerCustomStyles, allImageStyles, customStyleNames, parsePlanFromText, buildBriefPrompt, buildShotPrompts, videoFamily, voiceProfile, shotSpeaker, projectLocations, projectProps, framingOf,
 } from "/shared/catalog.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -46,6 +46,7 @@ function onMessage(type, data) {
   switch (type) {
     case MSG.UI_STATE: {
       S.state = data;
+      registerCustomStyles(data.settings?.customStyles); // สไตล์ที่ผู้ใช้เพิ่มเอง → styleSpec/ตัวเลือกสไตล์รู้จัก
       if (Array.isArray(data.logs) && S.logs.length === 0) S.logs = data.logs;
       if (data.settings?.theme) $("app").dataset.theme = data.settings.theme;
       if (!S.restored) { S.restored = true; restoreUi(data.ui || {}); }
@@ -305,14 +306,14 @@ function projCard(p) {
 // ---- Brief
 function newBriefDraft() {
   const fam = S.state?.settings?.videoFamily || "veo_free";
-  return { projectId: null, title: "", kind: "viral", platform: "tiktok", aspect: "9:16", targetSeconds: 30, lengthChoice: "8", videoFamily: fam, imageStyle: "3D Pixar", tone: "น่ารัก", language: "th", characters: [], world: "", synopsis: "", episodes: 3, minutes: 5 };
+  return { projectId: null, title: "", kind: "viral", platform: "tiktok", aspect: "9:16", targetSeconds: 30, lengthChoice: "8", videoFamily: fam, imageStyle: DEFAULT_IMAGE_STYLE, tone: "น่ารัก", language: "th", characters: [], locations: [], world: "", synopsis: "", episodes: 3, minutes: 5 };
 }
-function briefFromProject(p) { return { projectId: p.id, title: p.title, kind: p.kind, platform: p.platform, aspect: p.aspect, targetSeconds: p.targetSeconds, lengthChoice: p.shotSeconds === 10 ? "10" : "8", videoFamily: p.videoFamily, imageStyle: p.imageStyle, tone: p.tone, language: p.language || "th", characters: p.characters || [], world: p.world || "", synopsis: p.synopsis || "", episodes: p.episodes || 3, minutes: Math.max(1, Math.round((p.targetSeconds || 300) / 60)) }; }
+function briefFromProject(p) { return { projectId: p.id, title: p.title, kind: p.kind, platform: p.platform, aspect: p.aspect, targetSeconds: p.targetSeconds, lengthChoice: p.shotSeconds === 10 ? "10" : "8", videoFamily: p.videoFamily, imageStyle: p.imageStyle || DEFAULT_IMAGE_STYLE, tone: p.tone, language: p.language || "th", characters: p.characters || [], locations: p.locations || [], world: p.world || "", synopsis: p.synopsis || "", episodes: p.episodes || 3, minutes: Math.max(1, Math.round((p.targetSeconds || 300) / 60)) }; }
 function briefTarget(b) { return b.kind === "film" ? (Number(b.minutes) || 5) * 60 : b.kind === "series" ? Number(b.targetSeconds) || 90 : Number(b.targetSeconds) || 30; }
 function briefChoice(b) { const opts = lengthOptions(briefTarget(b), b.videoFamily); return opts.find((o) => o.id === b.lengthChoice) || opts[0]; }
 function briefPayload(b) {
   const c = briefChoice(b);
-  return { title: b.title || defaultTitle(b), kind: b.kind, platform: b.platform, aspect: b.aspect, targetSeconds: briefTarget(b), shotSeconds: c.sec, shotCount: c.shots, videoFamily: c.sec === 8 ? b.videoFamily : "omni", imageStyle: b.imageStyle, tone: b.tone, language: b.language || "th", characters: b.characters, world: b.world, synopsis: b.synopsis, episodes: b.episodes };
+  return { title: b.title || defaultTitle(b), kind: b.kind, platform: b.platform, aspect: b.aspect, targetSeconds: briefTarget(b), shotSeconds: c.sec, shotCount: c.shots, videoFamily: c.sec === 8 ? b.videoFamily : "omni", imageStyle: b.imageStyle, tone: b.tone, language: b.language || "th", characters: b.characters, locations: b.locations || [], world: b.world, synopsis: b.synopsis, episodes: b.episodes };
 }
 function defaultTitle(b) { const base = (b.synopsis || "").trim().split(/[\n。.]/)[0].slice(0, 24); return base || `${kindLabel(b.kind)} ใหม่`; }
 let briefSaveTimer = null;
@@ -341,11 +342,11 @@ function pageBrief() {
           <label>ชื่อเรื่อง</label><input class="input" data-bind="title" value="${esc(b.title)}" placeholder="${esc(defaultTitle(b))}" style="max-width:360px">
           <label>แพลตฟอร์ม</label><div class="seg">${PLATFORMS.map((x) => `<button class="${b.platform === x.id ? "active" : ""}" data-act="briefSet" data-key="platform" data-arg="${x.id}">${ic(x.icon, b.platform === x.id ? "fill" : "")}${x.label}</button>`).join("")}</div>
           <label>สัดส่วน</label><div class="seg"><button class="${b.aspect === "9:16" ? "active" : ""}" data-act="briefSet" data-key="aspect" data-arg="9:16">${ic("stay_current_portrait")}9:16</button><button class="${b.aspect === "16:9" ? "active" : ""}" data-act="briefSet" data-key="aspect" data-arg="16:9">${ic("stay_current_landscape")}16:9</button></div>
-          ${b.kind === "film" ? `<label>ความยาว</label><div class="row"><input class="input kanit bold" data-bind="minutes" type="number" min="1" max="30" value="${b.minutes}" style="width:84px;font-size:16px"><span class="muted">นาที</span><span class="muted small">≈ ${choice.shots} ช็อต</span></div>`
-            : b.kind === "series" ? `<label>ตอน × ความยาว</label><div class="row"><input class="input kanit bold" data-bind="episodes" type="number" min="1" max="50" value="${b.episodes}" style="width:70px;font-size:16px"><span class="muted">ตอน ×</span><input class="input kanit bold" data-bind="targetSeconds" type="number" min="8" max="180" value="${b.targetSeconds}" style="width:84px;font-size:16px"><span class="muted">วินาที/ตอน</span></div>`
-            : `<label>ความยาวที่ต้องการ</label><div class="row"><input class="input kanit bold" data-bind="targetSeconds" type="number" min="4" max="180" value="${b.targetSeconds}" style="width:84px;font-size:16px"><span class="muted">วินาที</span></div>`}
+          ${b.kind === "film" ? `<label>ความยาว</label><div class="row"><input class="input kanit bold" data-bind="minutes" type="number" min="1" value="${b.minutes}" style="width:96px;font-size:16px"><span class="muted">นาที</span><span class="muted small">≈ ${choice.shots} ช็อต · ไม่จำกัดความยาว</span></div>`
+            : b.kind === "series" ? `<label>ตอน × ความยาว</label><div class="row"><input class="input kanit bold" data-bind="episodes" type="number" min="1" value="${b.episodes}" style="width:70px;font-size:16px"><span class="muted">ตอน ×</span><input class="input kanit bold" data-bind="targetSeconds" type="number" min="4" value="${b.targetSeconds}" style="width:96px;font-size:16px"><span class="muted">วินาที/ตอน · ไม่จำกัด</span></div>`
+            : `<label>ความยาวที่ต้องการ</label><div class="row"><input class="input kanit bold" data-bind="targetSeconds" type="number" min="4" value="${b.targetSeconds}" style="width:96px;font-size:16px"><span class="muted">วินาที · ใส่ได้ตามต้องการ</span></div>`}
           <label>โมเดลวิดีโอ</label><select class="select" data-bind="videoFamily" style="width:max-content">${VIDEO_FAMILIES.map((f) => `<option value="${f.id}" ${b.videoFamily === f.id ? "selected" : ""} ${f.available === false ? "disabled" : ""}>${f.label} · ${(f.durations || [8]).join("/")} วิ · ${f.credits} เครดิต/ช็อต</option>`).join("")}</select>
-          <label>สไตล์ภาพ</label><div class="row wrap">${IMAGE_STYLES.map((s) => `<span class="chip ${b.imageStyle === s ? "active" : ""}" data-act="briefSet" data-key="imageStyle" data-arg="${esc(s)}" style="cursor:pointer">${esc(s)}</span>`).join("")}</div>
+          <label>สไตล์ภาพ</label><div class="row wrap">${allImageStyles().map((s) => `<span class="chip ${b.imageStyle === s ? "active" : ""}" data-act="briefSet" data-key="imageStyle" data-arg="${esc(s)}" style="cursor:pointer">${esc(s)}</span>`).join("")}<span class="chip" data-act="openCustomStyle" data-arg="brief" style="cursor:pointer;border-style:dashed" title="เพิ่มสไตล์ของคุณเอง (ลบได้เสมอ)">＋ เพิ่มตัวเลือกอื่น…</span></div>
           <label>ภาษาพูด</label><div class="row wrap">${LANGUAGES.map((l) => `<span class="chip ${(b.language || "th") === l.id ? "active" : ""}" data-act="briefSet" data-key="language" data-arg="${l.id}" style="cursor:pointer">${ic("record_voice_over", "", 14)} ${esc(l.label)}</span>`).join("")}<span class="hint">ย้ำในทุก prompt วิดีโอ — บทพูดต้องเป็นภาษานี้เท่านั้น</span></div>
         </div>
         <div class="col" style="border-top:1px solid var(--border);padding-top:16px">
@@ -372,11 +373,15 @@ function pageBrief() {
           <div class="col" style="gap:8px">
             <input class="input bold" data-bind="characters.${i}.name" value="${esc(c.name)}" placeholder="ชื่อตัวละคร">
             <textarea class="textarea s13" rows="2" data-bind="characters.${i}.look" placeholder="ลักษณะ หน้าตา เสื้อผ้า นิสัย">${esc(c.look || "")}</textarea>
+            <input class="input s13" data-bind="characters.${i}.size" value="${esc(c.size || "")}" placeholder="ขนาดจริง (อังกฤษ) เช่น 35 cm tall cat, as tall as the robot vacuum is wide" title="ขนาดจริงเทียบกับตัวละครอื่น/ของในฉาก — ใช้ล็อกไม่ให้ตัวละครย่อ/ขยายในแต่ละช็อต">
+            <input class="input s13" data-bind="characters.${i}.palette" value="${esc(c.palette || "")}" placeholder="สีเจาะจงทุกส่วน + hex เช่น body: matte pure white #F4F4F4; bumper: charcoal #2B2B2B" title="1 ส่วน = 1 สี พร้อมรหัส hex — ใช้ล็อกสีไม่ให้เปลี่ยนในแต่ละช็อต">
             <div class="row wrap"><select class="select pill" data-bind="characters.${i}.voice">${VOICES.map((v) => `<option ${c.voice === v ? "selected" : ""}>${v}</option>`).join("")}</select><button class="btn primary xs" data-act="genSheet" data-arg="${i}">${ic("auto_fix_high", "fill", 16)}เจน sheet</button><button class="btn ghost xs" data-act="uploadSheet" data-arg="${i}">${ic("upload", "", 16)}อัปโหลด</button><button class="btn danger xs" data-act="removeBriefChar" data-arg="${i}">${ic("delete", "", 16)}</button></div>
           </div></div>`).join("")}
         <button class="dashed-btn" data-act="addBriefChar">${ic("person_add", "", 20)}เพิ่มตัวละคร</button>
       </div>
-      <div class="card"><span class="h3">${ic("public", "fill warn", 22)}ฉากหลัก / โลก</span><textarea class="textarea" rows="8" data-bind="world" placeholder="บรรยากาศ สถานที่ ยุคสมัย แสง สี">${esc(b.world)}</textarea></div>
+      <div class="card" style="gap:12px"><div class="between"><span class="h3">${ic("public", "fill warn", 22)}ฉากหลัก / โลก</span><button class="btn ghost sm" data-act="pickLocation">${ic("photo_library")}เลือกฉากจากคลัง</button></div>
+        ${(b.locations || []).map((l, i) => `<div class="row" style="gap:10px"><span class="placeholder" style="width:64px;height:44px;border-radius:8px;overflow:hidden">${l.url ? `<img class="thumb" src="${esc(l.url)}" alt="">` : "scene"}</span><div><div class="bold">${esc(l.name)}</div><div class="tiny muted">${esc(l.projectTitle || l.sourceLocationName || "ฉากที่เลือก")}</div></div><button class="btn danger xs ml-auto" data-act="removeBriefLocation" data-arg="${i}">${ic("delete", "", 15)}</button></div>`).join("")}
+        <textarea class="textarea" rows="8" data-bind="world" placeholder="บรรยากาศ สถานที่ ยุคสมัย แสง สี (ถ้าไม่เลือกจากคลัง Gemini จะเสนอฉากใหม่)">${esc(b.world)}</textarea><div class="hint">เลือกฉากเดิมเพื่อใช้ภาพอ้างอิงเดิม หรือเว้นไว้เพื่อให้ระบบสร้างฉากใหม่ภายหลัง</div></div>
     </div>`;
   }
   if (n === 4) {
@@ -545,11 +550,13 @@ function plannerView(p) {
 }
 function shotsView(p) {
   const shots = p.shots || []; const fam = p.videoFamily || "veo_free";
+  const famObj = VIDEO_FAMILIES.find((f) => f.id === fam) || VIDEO_FAMILIES[0];
   const est = estimateCredits(shots, fam); const credits = S.state.flow.credits;
   const over = false; // เครดิตเป็นข้อมูลประกอบ ไม่บล็อกการส่งคิว (โมเดลฟรีเจนได้ฟรี — Flow เป็นคนตัดสินตอนรันจริง)
   let anyBlock = false;
   const rows = shots.map((s) => {
-    const words = countWords(s.dialogue); const lim = dialogueLimits(s.sec);
+    const secEff = shotSeconds(fam, s.sec); const fixed = Boolean(famObj.fixedSeconds);
+    const words = countWords(s.dialogue); const lim = dialogueLimits(secEff);
     const blockW = words > lim.block; const near = words > lim.warn; if (blockW) anyBlock = true;
     const cc = blockW ? "var(--err)" : near ? "var(--warn)" : "var(--muted)";
     const counter = words === 0 ? "ไม่มีบทพูด" : `${words}/${lim.warn} คำ${blockW ? " · บล็อกส่งคิว" : near ? " · เกิน" : ""}`;
@@ -557,9 +564,11 @@ function shotsView(p) {
     const [sl, si, sc] = stMap[s.status] || stMap.draft;
     return `<div class="shot-row shots-cols ${S.selectedShot === s.id ? "selected" : ""}" data-shot="${s.id}">
       <div class="shot-n" data-act="selectShot" data-arg="${s.id}" title="เลือกช็อต">${s.n}</div>
-      <div class="col" style="gap:2px"><select class="select" data-shot-field="sec" data-arg="${s.id}" title="8 วิ = ${VIDEO_FAMILIES.find((f) => f.id === fam)?.label || "Veo"} · 4/6/10 วิ = Omni Flash (เสียเครดิต)">${SHOT_SECONDS.map((x) => `<option ${Number(s.sec) === x ? "selected" : ""}>${x}</option>`).join("")}</select>${resolveShotModel(fam, s.sec).credits ? `<span class="tiny warn bold">${resolveShotModel(fam, s.sec).credits} เครดิต</span>` : ""}</div>
+      <div class="col" style="gap:2px">${fixed
+        ? `<select class="select" disabled title="${esc(famObj.label)} เจนได้เฉพาะ 8 วิ — ทุกช็อตเป็น 8 วิ (แผน AI วางไว้ ${Number(s.sec) || 8} วิ ยังเก็บไว้ สลับโมเดลอื่นจะกลับมา)"><option>8</option></select>${Number(s.sec) && Number(s.sec) !== 8 ? `<span class="tiny muted" title="ความยาวที่ AI วางไว้ในแผน">แผน ${s.sec} วิ</span>` : ""}`
+        : `<select class="select" data-shot-field="sec" data-arg="${s.id}" title="8 วิ = ${esc(famObj.videoLabel || famObj.label)} · 4/6/10 วิ = Omni Flash (เสียเครดิต)">${SHOT_SECONDS.map((x) => `<option ${Number(s.sec) === x ? "selected" : ""}>${x}</option>`).join("")}</select>${resolveShotModel(fam, s.sec).credits ? `<span class="tiny warn bold">${resolveShotModel(fam, s.sec).credits} เครดิต</span>` : ""}`}</div>
       <div class="col" style="gap:2px"><div class="inline-edit" contenteditable="true" data-shot-field="visual" data-arg="${s.id}" data-placeholder="เฟรมแรกของช็อต (อังกฤษ)" title="เฟรมแรกของช็อต — ส่งให้ Flow ตรงนี้ (ภาษาอังกฤษ)">${esc(s.visual)}</div>${s.visual_th ? `<div class="tiny muted">${esc(s.visual_th)}</div>` : ""}</div>
-      <div class="col" style="gap:2px"><div class="inline-edit" contenteditable="true" data-shot-field="motion" data-arg="${s.id}" data-placeholder="การกระทำ+กล้องตลอดช็อต (อังกฤษ)" title="สิ่งที่เกิดขึ้นตลอดช็อต — ส่งให้ Flow ตรงนี้ (ภาษาอังกฤษ)">${esc(s.motion)}</div>${s.motion_th ? `<div class="tiny muted">${esc(s.motion_th)}</div>` : ""}${s.continuity ? `<div class="tiny muted" title="ต่อจากช็อตก่อน">${ic("link", "", 12)} ${esc(s.continuity)}</div>` : ""}</div>
+      <div class="col" style="gap:2px"><div class="inline-edit" contenteditable="true" data-shot-field="motion" data-arg="${s.id}" data-placeholder="การกระทำ+กล้องตลอดช็อต (อังกฤษ)" title="สิ่งที่เกิดขึ้นตลอดช็อต — ส่งให้ Flow ตรงนี้ (ภาษาอังกฤษ)">${esc(s.motion)}</div>${s.motion_th ? `<div class="tiny muted">${esc(s.motion_th)}</div>` : ""}${s.continuity ? `<div class="tiny muted" title="ต่อจากช็อตก่อน">${ic("link", "", 12)} ${esc(s.continuity)}</div>` : ""}<div class="tiny muted" title="ขนาดช็อต (framing) และ prop ที่ใช้ — จากแผน หรือเดาจาก visual">${ic("crop", "", 12)} ${framingOf(s)}${(s.props || []).length ? ` · ${ic("category", "", 12)} ${esc((s.props || []).join(", "))}` : ""}</div><div class="tiny ${s.start ? "muted" : "warn"}" title="ตำแหน่งทุกตัวละครในเฟรมแรก (อังกฤษ) — ต้องเท่ากับ end ของช็อตก่อน">${ic("play_arrow", "", 12)} <span class="inline-edit" contenteditable="true" data-shot-field="start" data-arg="${s.id}" data-placeholder="start: ใครอยู่ตรงไหนในเฟรมแรก">${esc(s.start || "")}</span></div><div class="tiny ${s.end ? "muted" : "warn"}" title="ตำแหน่งทุกตัวละครในเฟรมสุดท้าย (อังกฤษ) — ช็อตถัดไปเริ่มจากตรงนี้">${ic("stop", "", 12)} <span class="inline-edit" contenteditable="true" data-shot-field="end" data-arg="${s.id}" data-placeholder="end: ใครอยู่ตรงไหนในเฟรมสุดท้าย">${esc(s.end || "")}</span></div></div>
       <div class="col" style="gap:4px"><div class="inline-edit ${blockW ? "err" : ""}" contenteditable="true" data-shot-field="dialogue" data-arg="${s.id}" data-placeholder="(ไม่มีบทพูด)">${esc(s.dialogue)}</div><div class="row" style="gap:6px"><div class="counter" style="--c:${cc}">${counter}</div>${s.dialogue && (s.characters || []).length ? (() => { const pc = (p.characters || []).filter((c) => (s.characters || []).includes(c.name)); const cur = shotSpeaker(pc.length ? pc : (s.characters || []).map((n) => ({ name: n })), s)?.name || s.characters[0]; const gsym = (n) => { const c = pc.find((x) => x.name === n); return c ? (voiceProfile(c.voice, c).gender === "female" ? "♀" : "♂") : ""; }; return `<select class="select pill ${s.speaker ? "" : "warn"}" data-shot-field="speaker" data-arg="${s.id}" title="${s.speaker ? "ใครพูด (เสียงตามเพศของตัวละคร)" : "ยังไม่ได้ระบุคนพูด — ระบบเดาให้ กดเลือกเพื่อยืนยัน"}" style="font-size:11px;padding:1px 6px">${(s.characters || []).map((n) => `<option value="${esc(n)}" ${cur === n ? "selected" : ""}>🗣 ${esc(n)} ${gsym(n)}</option>`).join("")}</select>`; })() : ""}</div></div>
       <div class="row wrap" style="gap:4px;padding-top:2px">${(s.characters || []).map((c) => `<span class="chip tag">${ic("face", "fill cyan", 14)}${esc(c)}</span>`).join("") || `<span class="muted small">—</span>`}</div>
       <div class="inline-edit muted" contenteditable="true" data-shot-field="scene" data-arg="${s.id}" data-placeholder="สถานที่" title="ชื่อสถานที่ — ช็อตที่อยู่ที่เดียวกันต้องใช้ชื่อเดียวกันเป๊ะ">${esc(s.scene || "")}</div>
@@ -577,22 +586,33 @@ function shotsView(p) {
   const busyLocs = Boolean(p.runtime?.locationStage && p.runtime.locationStage !== "done") || queueBusy;
   const charStrip = `<div class="card p14" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap">
       <span class="h3">${ic("face", "fill cyan", 20)}ตัวละคร <span class="muted small" style="font-weight:400">— สร้าง sheet ก่อน แล้วแนบทุกฉากเพื่อล็อกรูปลักษณ์ · ภาษาพูด: <b>${esc((LANGUAGES.find((l) => l.id === (p.language || "th")) || LANGUAGES[0]).label)}</b></span></span>
-      ${chars.map((c) => `<div class="row" style="gap:8px;padding:4px 10px 4px 4px;border:1px solid var(--border);border-radius:999px"><span class="placeholder" style="width:34px;height:44px;border-radius:8px;overflow:hidden;font-size:9px">${sheetOf(c) ? `<img class="thumb" src="${esc(sheetOf(c))}" alt="" data-act="lightbox" data-arg="${esc(sheetOf(c))}" style="cursor:zoom-in">` : "?"}</span><div><div class="bold s13">${esc(c.name)} <span class="muted" style="font-weight:400">${voiceProfile(c.voice || S.state.characters.find((x) => x.id === c.characterId)?.voice, c).gender === "male" ? "♂ ชาย" : "♀ หญิง"}</span></div><div class="tiny ${sheetOf(c) ? "ok" : "warn"}">${sheetOf(c) ? "มี sheet" : "ยังไม่มี sheet"}</div></div>${(p.runtime?.busyItems || []).includes(`${p.id}#chars:${c.name}`) ? `<button class="btn link err" data-act="stopItem" data-arg="${esc(`${p.id}#chars:${c.name}`)}" title="หยุดเฉพาะตัวนี้ (ตัวอื่นทำต่อ)">${ic("stop", "fill", 15)}</button>` : `<button class="btn link" data-act="regenCharacter" data-arg="${esc(c.name)}" title="${sheetOf(c) ? "ไม่ชอบดีไซน์? เจน sheet ตัวนี้ใหม่" : "สร้าง sheet ตัวนี้"}" ${busyChars ? "disabled" : ""}>${ic(sheetOf(c) ? "replay" : "auto_fix_high", "", 15)}</button>`}</div>`).join("") || `<span class="muted s13">ยังไม่มีตัวละคร — แผนจาก Gemini จะเติมให้ หรือเพิ่มใน Brief</span>`}
+      ${chars.map((c) => `<div class="row" style="gap:8px;padding:4px 10px 4px 4px;border:1px solid var(--border);border-radius:999px"><span class="placeholder" style="width:34px;height:44px;border-radius:8px;overflow:hidden;font-size:9px">${sheetOf(c) ? `<img class="thumb" src="${esc(sheetOf(c))}" alt="" data-act="lightbox" data-arg="${esc(sheetOf(c))}" style="cursor:zoom-in">` : "?"}</span><div><div class="bold s13">${esc(c.name)} <span class="muted" style="font-weight:400">${voiceProfile(c.voice || S.state.characters.find((x) => x.id === c.characterId)?.voice, c).gender === "male" ? "♂ ชาย" : "♀ หญิง"}</span></div><div class="tiny ${sheetOf(c) ? "ok" : "warn"}">${sheetOf(c) ? "มี sheet" : "ยังไม่มี sheet"}${c.size ? "" : ` · <span class="warn" title="ไม่มีขนาดจริง → โมเดลเดาสเกลใหม่ทุกช็อต กรอกในหน้า Brief (แก้ Brief)">ยังไม่มีขนาด</span>`}${c.palette ? "" : ` · <span class="warn" title="ไม่มีสีเจาะจง (hex) → สีเปลี่ยนทุกช็อต กรอกในหน้า Brief (แก้ Brief)">ยังไม่มีสี</span>`}</div></div><button class="btn link" data-act="pickProjectCharacter" data-arg="${esc(c.name)}" title="เลือกดีไซน์จากคลัง">${ic("photo_library", "", 15)}</button>${(p.runtime?.busyItems || []).includes(`${p.id}#chars:${c.name}`) ? `<button class="btn link err" data-act="stopItem" data-arg="${esc(`${p.id}#chars:${c.name}`)}" title="หยุดเฉพาะตัวนี้ (ตัวอื่นทำต่อ)">${ic("stop", "fill", 15)}</button>` : `<button class="btn link" data-act="regenCharacter" data-arg="${esc(c.name)}" title="${sheetOf(c) ? "ไม่ชอบดีไซน์? เจน sheet ตัวนี้ใหม่" : "สร้าง sheet ตัวนี้"}" ${busyChars ? "disabled" : ""}>${ic(sheetOf(c) ? "replay" : "auto_fix_high", "", 15)}</button>`}</div>`).join("") || `<span class="muted s13">ยังไม่มีตัวละคร — แผนจาก Gemini จะเติมให้ หรือเพิ่มใน Brief</span>`}
       <div class="ml-auto row">${p.runtime?.characterStage && p.runtime.characterStage !== "done" ? `<span class="row info s13 bold"><span class="dot"></span>${esc(p.runtime.characterStage)}</span>` : ""}<button class="btn sm ${missing ? "primary" : ""}" data-act="generateCharacters" ${chars.length && !busyChars ? "" : "disabled"}>${ic("auto_fix_high", "fill", 18)}${missing ? `สร้างตัวละครทั้งหมดใน Flow (${missing})` : "สร้าง sheet ใหม่ทั้งหมด"}</button></div>
     </div>`;
   const locs = projectLocations(p);
-  const locMissing = locs.filter((l) => !l.url).length; // ปุ่มใหญ่ = สร้างทุกสถานที่ที่ยังไม่มีภาพ (รวมที่ใช้ช็อตเดียว)
-  const locStrip = locs.length ? `<div class="card p14" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap">
-      <span class="h3">${ic("landscape", "fill warn", 20)}ฉาก/สถานที่ <span class="muted small" style="font-weight:400">— สถานที่ที่ใช้ ≥ 2 ช็อตจะสร้าง "ภาพฉากอ้างอิง" ตอนส่งเข้าคิว แล้วแนบให้ storyboard ทุกช็อตในที่นั้น (ฉากเดียวกันหน้าตาเหมือนกันทุกคลิป)</span></span>
-      ${locs.map((l) => `<div class="row" style="gap:8px;padding:4px 10px 4px 4px;border:1px solid var(--border);border-radius:999px"><span class="placeholder" style="width:${p.aspect === "16:9" ? "56" : "34"}px;height:44px;border-radius:8px;overflow:hidden;font-size:9px">${l.url ? `<img class="thumb" src="${esc(l.url)}" alt="" data-act="lightbox" data-arg="${esc(l.url)}" style="cursor:zoom-in">` : "?"}</span><div><div class="bold s13">${esc(l.name)}</div><div class="tiny ${l.url ? "ok" : l.shots.length >= 2 ? "warn" : "muted"}">${l.url ? "มีภาพฉากอ้างอิง" : l.shots.length >= 2 ? "จะสร้างตอนส่งคิว" : "ใช้ช็อตเดียว — ไม่สร้างอัตโนมัติ"} · ช็อต ${l.shots.join(", ") || "-"}</div></div>${(p.runtime?.busyItems || []).includes(`${p.id}#locs:${l.key}`) ? `<button class="btn link err" data-act="stopItem" data-arg="${esc(`${p.id}#locs:${l.key}`)}" title="หยุดเฉพาะฉากนี้ (ฉากอื่นทำต่อ)">${ic("stop", "fill", 15)}</button>` : `<button class="btn link" data-act="regenLocation" data-arg="${esc(l.key)}" title="${l.url ? "ไม่ชอบดีไซน์? เจนภาพฉากนี้ใหม่" : "สร้างภาพฉากนี้ตอนนี้"}" ${busyLocs ? "disabled" : ""}>${ic(l.url ? "replay" : "auto_fix_high", "", 15)}</button>`}</div>`).join("")}
-      <div class="ml-auto row">${p.runtime?.locationStage && p.runtime.locationStage !== "done" ? `<span class="row info s13 bold"><span class="dot"></span>${esc(p.runtime.locationStage)}</span>` : ""}<button class="btn sm ${locMissing ? "primary" : ""}" data-act="generateLocations" ${locs.length && !busyLocs ? "" : "disabled"}>${ic("auto_fix_high", "fill", 18)}${locMissing ? `สร้างฉากทั้งหมดใน Flow (${locMissing})` : "สร้างฉากใหม่ทั้งหมด"}</button></div>
+  const props = projectProps(p);
+  const locMissing = locs.filter((l) => !l.url).length + props.filter((x) => !x.url).length; // ปุ่มใหญ่ = สร้างทุกสถานที่/prop ที่ยังไม่มีภาพ
+  const propChips = props.map((x) => `<div class="row" style="gap:8px;padding:4px 10px 4px 4px;border:1px dashed var(--border);border-radius:999px" title="prop (set piece) — ของชิ้นใหญ่ที่ตัวละครใช้ สร้างภาพอ้างอิงแนบทุกช็อตที่ใช้${x.size ? ` · ${esc(x.size)}` : ""}"><span class="placeholder" style="width:34px;height:44px;border-radius:8px;overflow:hidden;font-size:9px">${x.url ? `<img class="thumb" src="${esc(x.url)}" alt="" data-act="lightbox" data-arg="${esc(x.url)}" style="cursor:zoom-in">` : "?"}</span><div><div class="bold s13">${ic("category", "", 14)} ${esc(x.name)}</div><div class="tiny ${x.url ? "ok" : "warn"}">${x.url ? "มีภาพอ้างอิง" : "จะสร้างตอนส่งคิว"} · ช็อต ${x.shots.join(", ") || "-"}${x.palette ? "" : " · <span class=\"warn\">ไม่มีสี</span>"}</div></div>${(p.runtime?.busyItems || []).includes(`${p.id}#props:${x.key}`) ? `<button class="btn link err" data-act="stopItem" data-arg="${esc(`${p.id}#props:${x.key}`)}" title="หยุดเฉพาะชิ้นนี้">${ic("stop", "fill", 15)}</button>` : `<button class="btn link" data-act="regenLocation" data-arg="${esc(x.key)}" title="${x.url ? "ไม่ชอบดีไซน์? เจนภาพ prop นี้ใหม่" : "สร้างภาพ prop นี้ตอนนี้"}" ${busyLocs ? "disabled" : ""}>${ic(x.url ? "replay" : "auto_fix_high", "", 15)}</button>`}</div>`).join("");
+  const locStrip = (locs.length || props.length) ? `<div class="card p14" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap">
+      <span class="h3">${ic("landscape", "fill warn", 20)}ฉาก/สถานที่ + prop <span class="muted small" style="font-weight:400">— สถานที่ที่ใช้ ≥ 2 ช็อตและ prop ทุกชิ้นจะสร้าง "ภาพอ้างอิง" ตอนส่งเข้าคิว แล้วแนบให้ storyboard ทุกช็อตที่ใช้ (หน้าตาเหมือนกันทุกคลิป)</span></span>
+      ${locs.map((l) => `<div class="row" style="gap:8px;padding:4px 10px 4px 4px;border:1px solid var(--border);border-radius:999px"><span class="placeholder" style="width:${p.aspect === "16:9" ? "56" : "34"}px;height:44px;border-radius:8px;overflow:hidden;font-size:9px">${l.url ? `<img class="thumb" src="${esc(l.url)}" alt="" data-act="lightbox" data-arg="${esc(l.url)}" style="cursor:zoom-in">` : "?"}</span><div><div class="bold s13">${esc(l.name)}</div><div class="tiny ${l.url ? "ok" : l.shots.length >= 2 ? "warn" : "muted"}">${l.url ? "มีภาพฉากอ้างอิง" : l.shots.length >= 2 ? "จะสร้างตอนส่งคิว" : "ใช้ช็อตเดียว — ไม่สร้างอัตโนมัติ"} · ช็อต ${l.shots.join(", ") || "-"}</div></div><button class="btn link" data-act="pickProjectLocation" data-arg="${esc(l.key)}" title="เลือกภาพฉากจากคลัง">${ic("photo_library", "", 15)}</button>${(p.runtime?.busyItems || []).includes(`${p.id}#locs:${l.key}`) ? `<button class="btn link err" data-act="stopItem" data-arg="${esc(`${p.id}#locs:${l.key}`)}" title="หยุดเฉพาะฉากนี้ (ฉากอื่นทำต่อ)">${ic("stop", "fill", 15)}</button>` : `<button class="btn link" data-act="regenLocation" data-arg="${esc(l.key)}" title="${l.url ? "ไม่ชอบดีไซน์? เจนภาพฉากนี้ใหม่" : "สร้างภาพฉากนี้ตอนนี้"}" ${busyLocs ? "disabled" : ""}>${ic(l.url ? "replay" : "auto_fix_high", "", 15)}</button>`}</div>`).join("")}
+      ${propChips}
+      <div class="ml-auto row">${p.runtime?.locationStage && p.runtime.locationStage !== "done" ? `<span class="row info s13 bold"><span class="dot"></span>${esc(p.runtime.locationStage)}</span>` : ""}<button class="btn sm ${locMissing ? "primary" : ""}" data-act="generateLocations" ${(locs.length || props.length) && !busyLocs ? "" : "disabled"}>${ic("auto_fix_high", "fill", 18)}${locMissing ? `สร้างฉากทั้งหมดใน Flow (${locMissing})` : "สร้างฉากใหม่ทั้งหมด"}</button></div>
     </div>` : "";
+  // สไตล์ภาพยนตร์ (project.imageStyle) — สไตล์เดียวใช้กับ sheet/ฉาก/prop/เฟรมแรก/วิดีโอ ผ่าน styleSpec; เปลี่ยนได้ที่นี่โดยไม่ต้องกลับไป Brief
+  const hasSheet = (p.characters || []).some((c) => c.sheetUrl || S.state.characters.find((x) => x.id === c.characterId)?.sheetUrl);
+  const styleBar = `<div class="card p14" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap">
+      <span class="h3">${ic("movie", "fill pink", 20)}สไตล์ภาพยนตร์</span>
+      <select class="select pill" data-act-change="imageStyle" title="สไตล์เดียวใช้กับ sheet ตัวละคร ภาพฉาก prop เฟรมแรก และวิดีโอทุกช็อต">${(p.imageStyle && !allImageStyles().includes(p.imageStyle) ? [p.imageStyle, ...allImageStyles()] : allImageStyles()).map((s) => `<option value="${esc(s)}" ${(p.imageStyle || DEFAULT_IMAGE_STYLE) === s ? "selected" : ""}>${esc(s)}${customStyleNames().includes(s) ? " ✎" : ""}</option>`).join("")}<option value="__custom__">＋ เพิ่มตัวเลือกอื่น…</option></select>
+      <span class="muted small">${esc(styleSpec(p.imageStyle).render.split(";")[0])} — ใช้กับ sheet / ฉาก / prop / ทุกช็อต${hasSheet ? " · เปลี่ยนสไตล์แล้วควรสร้าง sheet และฉากใหม่ให้ตรงกัน" : ""}</span>
+    </div>`;
   return `<div class="col" style="gap:12px">
+    ${styleBar}
     ${charStrip}
     ${locStrip}
     <div class="summary-bar">
       <span class="row" style="gap:6px">${ic("view_carousel", "cyan")}${shots.length} ช็อต = <b>${est.seconds} วิ</b></span>
-      <span class="row" style="gap:6px"><span class="muted">โมเดล</span><select class="select pill" data-act-change="videoFamily">${VIDEO_FAMILIES.map((f) => `<option value="${f.id}" ${fam === f.id ? "selected" : ""} ${f.available === false ? "disabled" : ""}>${f.label} · ${(f.durations || [8]).join("/")} วิ · ${f.credits} เครดิต${f.available === false ? " · รอ key" : ""}</option>`).join("")}</select></span>
+      <span class="row" style="gap:6px"><span class="muted">โมเดล</span><select class="select pill" data-act-change="videoFamily" title="${esc(famObj.note || "")}">${VIDEO_FAMILIES.map((f) => `<option value="${f.id}" ${fam === f.id ? "selected" : ""} ${f.available === false ? "disabled" : ""}>${f.label} · ${(f.durations || [8]).join("/")} วิ · ${f.credits} เครดิต${f.available === false ? " · รอ key" : ""}</option>`).join("")}</select>${famObj.hint ? `<span class="tiny warn bold" title="${esc(famObj.note || "")}">${ic("lightbulb", "fill", 14)} ${esc(famObj.hint)}</span>` : ""}</span>
       <span class="row" style="gap:6px">${ic("bolt", "fill pink")}${est.free ? `<b class="total ok">ฟรี</b><span class="muted">ภาพ + วิดีโอ ${VIDEO_FAMILIES.find((f) => f.id === fam)?.label || ""} ไม่หักเครดิต</span>` : `วิดีโอ <b class="total">${est.videos}</b><span class="muted"> เครดิต (ช็อต ${est.paidShots.join(", ")} ใช้ Omni Flash · ภาพฟรี)</span>`}${Number.isFinite(credits) ? `<span class="muted">· มี ${credits}</span>` : ""}</span>
       <div class="ml-auto row">${queueBusy ? `<span class="row info s13 bold"><span class="dot"></span>กำลังเจน</span><button class="btn danger xs" data-act="stopProject" data-arg="queue" title="หยุดเฉพาะคิวเจนของโปรเจกต์นี้">${ic("stop", "fill", 14)}</button>` : ""}${reason ? `<span class="row err small bold" style="gap:4px">${ic("block", "fill", 16)}${reason}</span>` : ""}${(() => { const done = shots.filter((s) => s.status === "done").length; const next = shots.find((s) => s.status !== "done"); const busy = S.state.queue.items.some((i) => i.projectId === p.id && ["queued", "generating", "assembling"].includes(i.status)); return done && next && !busy ? `<button class="btn ok sm" data-act="resumeProject" data-arg="${p.id}" ${blocked ? "disabled" : ""} title="ข้ามช็อตที่เจนแล้ว ${done} ช็อต เจนต่อจากช็อต ${next.n} จนจบแล้วประกอบ">${ic("restart_alt", "fill", 20)}เจนต่อ (Resume) จากช็อต ${next.n}</button>` : ""; })()}<button class="btn primary sm" data-act="submitQueue" ${blocked ? "disabled" : ""}>${ic("rocket_launch", "fill", 20)}ส่งเข้าคิว</button></div>
     </div>
@@ -728,6 +748,7 @@ function pageSettings() {
   if (t === "gen") body = `<div class="card" style="max-width:640px"><div class="h3">${ic("tune", "fill cyan", 22)}การเจน</div><div class="form">
     <label>lane พร้อมกัน</label><select class="select" data-setting="concurrency" style="width:max-content">${[1, 2, 3, 4, 6, 8, 10].map((n) => `<option ${Number(st.settings.concurrency) === n ? "selected" : ""}>${n}</option>`).join("")}</select>
     <label>โหมดวิดีโอ</label><select class="select" data-setting="videoMode" style="width:max-content">${VIDEO_MODES.map((m) => `<option value="${m.id}" ${(st.settings.videoMode || "i2v") === m.id ? "selected" : ""}>${m.label} — ${m.desc}</option>`).join("")}</select>
+    <label>เส้นทางส่งวิดีโอ</label><select class="select" data-setting="videoTransport" style="width:max-content"><option value="rpc" ${(st.settings.videoTransport || "rpc") === "rpc" ? "selected" : ""}>ผ่านแท็บ Flow (batchexecute) — เหมือนกดเจนในหน้าเว็บ (แนะนำ)</option><option value="rest" ${st.settings.videoTransport === "rest" ? "selected" : ""}>aisandbox-pa REST ตรง — ถูก 403 reCAPTCHA ตั้งแต่ 14/9/2569</option></select>
     <label>ยิงพร้อมกัน (ภาพ)</label><select class="select" data-setting="parallelImages" style="width:max-content">${[1, 2, 3, 4, 6, 8, 10].map((n) => `<option ${Number(st.settings.parallelImages ?? 3) === n ? "selected" : ""}>${n}</option>`).join("")}</select>
     <label>ยิงพร้อมกัน (วิดีโอ)</label><select class="select" data-setting="parallelVideos" style="width:max-content">${[1, 2, 3, 4, 6, 8, 10].map((n) => `<option ${Number(st.settings.parallelVideos ?? 3) === n ? "selected" : ""}>${n}</option>`).join("")}</select>
     <label>โมเดลเริ่มต้น</label><select class="select" data-setting="videoFamily" style="width:max-content">${VIDEO_FAMILIES.map((f) => `<option value="${f.id}" ${st.settings.videoFamily === f.id ? "selected" : ""} ${f.available === false ? "disabled" : ""}>${f.label} · ${(f.durations || [8]).join("/")} วิ · ${f.credits} เครดิต/ช็อต</option>`).join("")}</select>
@@ -792,11 +813,23 @@ function renderModal(m) {
     const c = m.data;
     return wrap(`<h3>${ic("face", "fill cyan", 22)}${c.id ? "แก้ตัวละคร" : "สร้างตัวละคร"}</h3>
       <div style="display:grid;grid-template-columns:150px 1fr;gap:14px"><div class="placeholder" style="aspect-ratio:3/4;border-radius:14px;overflow:hidden">${c.sheetUrl ? `<img class="thumb" src="${esc(c.sheetUrl)}" alt="">` : "sheet 3:4"}</div>
-      <div class="col"><input class="input bold" id="chName" value="${esc(c.name || "")}" placeholder="ชื่อตัวละคร"><textarea class="textarea" id="chLook" rows="4" placeholder="ลักษณะ หน้าตา เสื้อผ้า นิสัย (ใช้เจน character sheet)">${esc(c.look || "")}</textarea>
+      <div class="col"><input class="input bold" id="chName" value="${esc(c.name || "")}" placeholder="ชื่อตัวละคร"><textarea class="textarea" id="chLook" rows="4" placeholder="ลักษณะ หน้าตา เสื้อผ้า นิสัย (ใช้เจน character sheet)">${esc(c.look || "")}</textarea><input class="input s13" id="chSize" value="${esc(c.size || "")}" placeholder="ขนาดจริง (อังกฤษ) เช่น 35 cm tall cat — ใช้ล็อกขนาดทุกช็อต"><input class="input s13" id="chPalette" value="${esc(c.palette || "")}" placeholder="สีเจาะจงทุกส่วน + hex เช่น fur: orange #F28C28; collar: navy #1F3A93">
       <div class="row wrap"><select class="select pill" id="chStyle">${IMAGE_STYLES.map((s) => `<option ${c.style === s ? "selected" : ""}>${s}</option>`).join("")}</select><select class="select pill" id="chVoice">${VOICES.map((v) => `<option ${c.voice === v ? "selected" : ""}>${v}</option>`).join("")}</select></div>
       <div class="row wrap"><button class="btn primary xs" data-act="genSheetModal">${ic("auto_fix_high", "fill", 16)}เจน character sheet ด้วย Flow</button><button class="btn ghost xs" data-act="uploadSheetModal">${ic("upload", "", 16)}อัปโหลดภาพอ้างอิง</button></div>
       <div class="hint">sheet จะถูกสร้างด้วย NARWHAL 3:4 แล้วใช้เป็น reference ทุกช็อต — ต้องเชื่อม Flow ก่อน</div></div></div>
       <div class="actions">${c.id ? `<button class="btn danger" data-act="deleteCharacter" data-arg="${c.id}" style="margin-right:auto">${ic("delete")}ลบ</button>` : ""}<button class="btn ghost" data-act="closeModal">ยกเลิก</button><button class="btn primary" data-act="saveCharacter">บันทึก</button></div>`);
+  }
+  if (m.kind === "customStyle") {
+    // ป๊อปอัปเพิ่มสไตล์ภาพยนตร์ของผู้ใช้เอง — เก็บใน settings.customStyles (จำทุกโปรเจกต์) ลบได้เสมอ
+    const list = S.state.settings?.customStyles || [];
+    return wrap(`<h3>${ic("movie", "fill pink", 22)}เพิ่มสไตล์ภาพยนตร์</h3>
+      <div class="col" style="gap:10px">
+        <input class="input bold" id="csName" value="${esc(m.data?.name || "")}" placeholder="ชื่อสไตล์ เช่น Claymation, Ghibli 2D, Ukiyo-e" maxlength="60">
+        <textarea class="textarea" id="csRender" rows="3" maxlength="600" placeholder="คำอธิบายการเรนเดอร์ (ภาษาอังกฤษ ใส่ไม่ใส่ก็ได้) เช่น: stop-motion clay animation, fingerprint texture on every surface, miniature set lighting, shallow depth of field">${esc(m.data?.render || "")}</textarea>
+        <div class="hint">ระบบจะใส่เป็นบรรทัด STYLE ของทุก prompt (sheet / ฉาก / prop / เฟรมแรก / วิดีโอ) — ถ้าเว้นว่างจะเดาจากชื่อ (มีคำ 3D → CGI, 2D/cartoon → การ์ตูนแบน, anime → อนิเมะ, photo → ภาพถ่าย)</div>
+        ${list.length ? `<div class="lbl bold small muted">สไตล์ที่เพิ่มไว้ (${list.length})</div><div class="col" style="gap:6px">${list.map((c) => `<div class="row" style="gap:8px;align-items:flex-start;padding:6px 10px;border:1px solid var(--border);border-radius:10px"><div class="col" style="gap:2px;flex:1;min-width:0"><div class="bold s13">${esc(c.name)}</div>${c.render ? `<div class="tiny muted" style="white-space:normal">${esc(c.render)}</div>` : ""}</div><button class="btn link" data-act="editCustomStyle" data-arg="${esc(c.name)}" title="แก้">${ic("edit", "", 15)}</button><button class="btn link err" data-act="deleteCustomStyle" data-arg="${esc(c.name)}" title="ลบสไตล์นี้ (โปรเจกต์ที่ใช้อยู่ยังคงชื่อเดิม)">${ic("delete", "", 15)}</button></div>`).join("")}</div>` : ""}
+      </div>
+      <div class="actions"><button class="btn ghost" data-act="closeModal">ยกเลิก</button><button class="btn primary" data-act="saveCustomStyle">${ic("add", "", 16)}บันทึกและใช้สไตล์นี้</button></div>`);
   }
   if (m.kind === "prompts") {
     const d = m.data;
@@ -805,8 +838,10 @@ function renderModal(m) {
       <div class="actions"><button class="btn ghost" data-act="copyText" data-arg="prompts">${ic("content_copy")}คัดลอก</button><button class="btn primary" data-act="closeModal">ปิด</button></div>`, "wide");
   }
   if (m.kind === "pickCharacter") {
-    return wrap(`<h3>${ic("photo_library", "", 22)}เลือกจากคลัง</h3><div class="char-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${(S.state.characters || []).map((c) => `<div class="char-card" data-act="pickCharacterDone" data-arg="${c.id}"><div class="sheet placeholder">${c.sheetUrl ? `<img class="thumb" src="${esc(c.sheetUrl)}" alt="">` : "3:4"}</div><div class="body"><div class="name" style="font-size:15px">${esc(c.name)}</div><div class="small muted">${esc(c.voice || "")}</div></div></div>`).join("") || `<div class="hint">คลังว่าง</div>`}</div><div class="actions"><button class="btn ghost" data-act="closeModal">ปิด</button></div>`, "wide");
+    const action = m.targetName ? "pickProjectCharacterDone" : "pickCharacterDone";
+    return wrap(`<h3>${ic("photo_library", "", 22)}เลือกจากคลัง</h3><div class="char-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${(S.state.characters || []).map((c) => `<div class="char-card" data-act="${action}" data-arg="${c.id}"><div class="sheet placeholder">${c.sheetUrl ? `<img class="thumb" src="${esc(c.sheetUrl)}" alt="">` : "3:4"}</div><div class="body"><div class="name" style="font-size:15px">${esc(c.name)}</div><div class="small muted">${esc(c.voice || "")}</div></div></div>`).join("") || `<div class="hint">คลังว่าง</div>`}</div><div class="actions"><button class="btn ghost" data-act="closeModal">ปิด</button></div>`, "wide");
   }
+  if (m.kind === "pickLocation") return wrap(`<h3>${ic("photo_library", "", 22)}เลือกฉากจากคลัง</h3><div class="char-grid" style="grid-template-columns:repeat(auto-fill,minmax(190px,1fr))">${(S.state.locationLibrary || []).map((l) => `<div class="char-card" data-act="${m.targetKey ? "pickProjectLocationDone" : "pickLocationDone"}" data-arg="${esc(l.id)}"><div class="sheet placeholder" style="aspect-ratio:16/9">${l.url ? `<img class="thumb" src="${esc(l.url)}" alt="">` : "scene"}</div><div class="body"><div class="name" style="font-size:15px">${esc(l.name)}</div><div class="small muted">จาก ${esc(l.projectTitle || "โปรเจกต์เดิม")}</div></div></div>`).join("") || `<div class="hint">คลังฉากยังว่าง — เมื่อสร้างหรือเจนฉากในโปรเจกต์ใดแล้ว ฉากจะมาอยู่ที่นี่</div>`}</div><div class="actions"><button class="btn ghost" data-act="closeModal">ปิด</button></div>`, "wide");
   return "";
 }
 
@@ -896,10 +931,17 @@ const actions = {
   briefPrev: () => { S.briefStep = Math.max(1, S.briefStep - 1); render(); remember(); },
   briefNext: () => { if (S.briefStep < 4) { S.briefStep += 1; briefSave(true); render(); } else actions.briefPlan(); },
   briefSet: (arg, el) => { const key = el.dataset.key; S.brief[key] = arg; if (key === "platform") S.brief.aspect = PLATFORMS.find((x) => x.id === arg)?.aspect || S.brief.aspect; if (key === "kind" && arg === "film") S.brief.lengthChoice = "8"; briefSave(); render(); },
-  addBriefChar: () => { S.brief.characters.push({ characterId: null, name: "", look: "", voice: VOICES[0] }); render(); },
+  addBriefChar: () => { S.brief.characters.push({ characterId: null, name: "", look: "", size: "", palette: "", voice: VOICES[0] }); render(); },
   removeBriefChar: (arg) => { S.brief.characters.splice(Number(arg), 1); briefSave(); render(); },
   pickCharacter: () => { S.modal = { kind: "pickCharacter" }; render(); },
-  pickCharacterDone: (arg) => { const c = S.state.characters.find((x) => x.id === arg); if (c) S.brief.characters.push({ characterId: c.id, name: c.name, look: c.look, voice: c.voice, sheetUrl: c.sheetUrl }); S.modal = null; briefSave(); render(); },
+  pickCharacterDone: (arg) => { const c = S.state.characters.find((x) => x.id === arg); if (c) S.brief.characters.push({ characterId: c.id, name: c.name, look: c.look, size: c.size || "", palette: c.palette || "", voice: c.voice, sheetUrl: c.sheetUrl }); S.modal = null; briefSave(); render(); },
+  pickLocation: () => { S.modal = { kind: "pickLocation" }; render(); },
+  pickLocationDone: (arg) => { const l = (S.state.locationLibrary || []).find((x) => x.id === arg); if (l && !(S.brief.locations || []).some((x) => x.id === l.id)) (S.brief.locations ||= []).push({ ...l }); S.modal = null; briefSave(); render(); },
+  removeBriefLocation: (arg) => { (S.brief.locations || []).splice(Number(arg), 1); briefSave(); render(); },
+  pickProjectCharacter: (arg) => { S.modal = { kind: "pickCharacter", targetName: arg }; render(); },
+  pickProjectCharacterDone: (arg) => { const targetName = S.modal?.targetName; if (targetName) send("project.characterUse", { projectId: S.projectId, targetName, characterId: arg }); S.modal = null; render(); },
+  pickProjectLocation: (arg) => { S.modal = { kind: "pickLocation", targetKey: arg }; render(); },
+  pickProjectLocationDone: (arg) => { const targetKey = S.modal?.targetKey; if (targetKey) send("project.locationUse", { projectId: S.projectId, targetKey, libraryId: arg }); S.modal = null; render(); },
   genSheet: (arg) => {
     const c = S.brief?.characters?.[Number(arg)];
     if (!c) return;
@@ -966,13 +1008,13 @@ const actions = {
   closeLightbox: () => { S.lightbox = null; renderOverlay(); },
   settingsTab: (arg) => { S.settingsTab = arg; render(); remember(); },
   editCharacter: (arg) => { const c = arg ? S.state.characters.find((x) => x.id === arg) : {}; S.modal = { kind: "character", data: { ...(c || {}) } }; render(); },
-  saveCharacter: () => { const d = S.modal?.data || {}; send(MSG.CHARACTER_SAVE, { id: d.id, name: $("chName").value, look: $("chLook").value, style: $("chStyle").value, voice: $("chVoice").value }); if (MOCK) { S.modal = null; render(); } },
+  saveCharacter: () => { const d = S.modal?.data || {}; send(MSG.CHARACTER_SAVE, { id: d.id, name: $("chName").value, look: $("chLook").value, size: $("chSize").value, palette: $("chPalette").value, style: $("chStyle").value, voice: $("chVoice").value }); if (MOCK) { S.modal = null; render(); } },
   deleteCharacter: (arg) => { send(MSG.CHARACTER_DELETE, { id: arg }); S.modal = null; render(); },
   genSheetModal: () => {
     const d = S.modal?.data || {};
     if (!S.state.extension?.connected) { toast("ต้องเชื่อม Extension ก่อน", "err"); return; }
     if (!d.id) { toast("บันทึกตัวละครก่อน แล้วค่อยเจน sheet", "err"); return; }
-    send(MSG.CHARACTER_SAVE, { id: d.id, name: $("chName").value, look: $("chLook").value, style: $("chStyle").value, voice: $("chVoice").value });
+    send(MSG.CHARACTER_SAVE, { id: d.id, name: $("chName").value, look: $("chLook").value, size: $("chSize").value, palette: $("chPalette").value, style: $("chStyle").value, voice: $("chVoice").value });
     send("character.generateSheet", { id: d.id });
     S.modal = null; render();
     toast("กำลังเจน character sheet ใน Flow (~40 วิ) — ดูที่ Log");
@@ -988,6 +1030,20 @@ const actions = {
   refreshProviders: () => { send(MSG.PROVIDER_REFRESH); toast("กำลังเช็คสถานะ…"); },
   connectAll: () => { S.openPill = null; send(MSG.PROVIDER_CONNECT_ALL, { activate: true }); toast("กำลังเปิด labs.google/fx · flow.google.com · gemini.google.com/app แล้วตรวจสถานะ… (~10 วิ)"); },
   closeModal: () => { S.modal = null; renderOverlay(); },
+  // สไตล์ภาพยนตร์ที่ผู้ใช้เพิ่มเอง — target: "project" (ตาราง Shot) หรือ "brief" (หน้าสร้างเรื่อง)
+  openCustomStyle: (arg) => { S.modal = { kind: "customStyle", target: arg || "project", data: { name: "", render: "" } }; render(); },
+  editCustomStyle: (arg) => { const c = (S.state.settings?.customStyles || []).find((x) => x.name === arg); if (!c) return; S.modal = { ...S.modal, data: { name: c.name, render: c.render || "" } }; renderOverlay(); },
+  deleteCustomStyle: (arg) => { const list = (S.state.settings?.customStyles || []).filter((x) => x.name !== arg); send(MSG.SETTINGS_UPDATE, { customStyles: list }); if (S.modal?.data?.name === arg) S.modal.data = { name: "", render: "" }; toast(`ลบสไตล์ "${arg}" แล้ว`); },
+  saveCustomStyle: () => {
+    const name = $("csName")?.value?.trim() || ""; const render = $("csRender")?.value?.trim() || "";
+    if (!name) { toast("ใส่ชื่อสไตล์ก่อน", "err"); return; }
+    if (IMAGE_STYLES.includes(name)) { toast("ชื่อนี้เป็นสไตล์มาตรฐานอยู่แล้ว — เลือกจากรายการได้เลย", "err"); return; }
+    const list = [...(S.state.settings?.customStyles || []).filter((x) => x.name !== name), { name, render }];
+    const target = S.modal?.target || "project"; S.modal = null;
+    send(MSG.SETTINGS_UPDATE, { customStyles: list });
+    if (target === "brief" && S.brief) { S.brief.imageStyle = name; briefSave(); } else if (S.projectId) send(MSG.PROJECT_UPDATE, { projectId: S.projectId, imageStyle: name });
+    registerCustomStyles(list); render(); toast(`เพิ่มสไตล์ "${name}" แล้ว`);
+  },
   confirmModal: () => { const m = S.modal; S.modal = null; if (m?.kind === "prompt") { const v = $("modalInput")?.value?.trim(); renderOverlay(); if (v) m.onOk?.(v); } else { renderOverlay(); m?.onOk?.(); } },
   copyText: () => { const d = S.modal?.data; if (d) { navigator.clipboard?.writeText(`${d.imagePrompt}\n\n---\n\n${d.videoPrompt}`); toast("คัดลอกแล้ว"); } },
 };
@@ -1008,10 +1064,11 @@ document.addEventListener("click", (e) => {
 document.addEventListener("change", (e) => {
   const el = e.target;
   if (el.dataset.bind && S.brief) { setPath(S.brief, el.dataset.bind, el.type === "number" ? Number(el.value) : el.value); if (el.dataset.bind === "videoFamily") S.brief.lengthChoice = "8"; briefSave(); render(); return; }
-  if (el.dataset.shotField === "sec") { send(MSG.SHOT_UPDATE, { projectId: S.projectId, shotId: el.dataset.arg, sec: Number(el.value) }); return; }
+  if (el.dataset.shotField === "sec") { el.blur(); send(MSG.SHOT_UPDATE, { projectId: S.projectId, shotId: el.dataset.arg, sec: Number(el.value) }); return; }
   if (el.dataset.shotField === "speaker") { send(MSG.SHOT_UPDATE, { projectId: S.projectId, shotId: el.dataset.arg, speaker: el.value }); return; }
   if (el.dataset.setting) { send(MSG.SETTINGS_UPDATE, { [el.dataset.setting]: el.type === "number" ? Number(el.value) : el.value }); return; }
-  if (el.dataset.actChange === "videoFamily") { send(MSG.PROJECT_UPDATE, { projectId: S.projectId, videoFamily: el.value }); return; }
+  if (el.dataset.actChange === "videoFamily") { el.blur(); send(MSG.PROJECT_UPDATE, { projectId: S.projectId, videoFamily: el.value }); return; } // blur: select ที่โฟกัสอยู่จะบล็อกการวาดใหม่จนกว่าจะคลิกที่อื่น
+  if (el.dataset.actChange === "imageStyle") { el.blur(); if (el.value === "__custom__") { actions.openCustomStyle("project"); return; } send(MSG.PROJECT_UPDATE, { projectId: S.projectId, imageStyle: el.value }); return; }
   if (el.dataset.actChange === "smoothScenes") { send(MSG.PROJECT_UPDATE, { projectId: S.projectId, smoothScenes: el.checked }); return; }
   if (el.dataset.actChange === "concurrency") { send(MSG.SETTINGS_UPDATE, { concurrency: Number(el.value) }); return; }
   if (el.dataset.asm) { remember(); const a = S.assemble[S.outputId] ||= { method: "auto", musicName: "", volume: 0.18, exports: ["9:16"] }; if (el.dataset.asm === "method") a.method = el.value; else if (el.dataset.asm === "musicName") a.musicName = el.value; else if (el.dataset.asm === "volume") a.volume = Number(el.value); else if (el.dataset.asm === "exp916" || el.dataset.asm === "exp169") { const asp = el.dataset.asm === "exp916" ? "9:16" : "16:9"; a.exports = a.exports.filter((x) => x !== asp); if (el.checked) a.exports.push(asp); if (!a.exports.length) a.exports = [asp]; } render(); return; }

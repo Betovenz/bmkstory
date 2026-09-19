@@ -6,6 +6,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { acceptUpgrade } from "./ws.mjs";
 import { JsonStore, ChatStore, newId, nowIso } from "./store.mjs";
@@ -17,7 +18,8 @@ import { spawn } from "node:child_process";
 import { engines as assembleEngines } from "./assemble.mjs";
 import {
   QUICK_PROMPTS_DEFAULT, parsePlanFromText, buildBriefPrompt, estimateCredits, dialogueLimits,
-  resolveShotModel, buildShotPrompts, locationKey,
+  resolveShotModel, shotSeconds, registerCustomStyles, DEFAULT_IMAGE_STYLE, buildShotPrompts, locationKey, propKey, shotProps,
+  salvagePlanText, extractShotsFromText, mergePlanParts, expectedShotCount, continuePlanPrompt,
 } from "../shared/catalog.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -28,7 +30,7 @@ const WEB_DIR = path.join(ROOT, "web");
 const SHARED_DIR = path.join(ROOT, "shared");
 
 const store = new JsonStore(path.join(DATA_DIR, "bmkode.json"), {
-  settings: { theme: "dark", mediaDir: MEDIA_DIR, concurrency: 4, videoFamily: "veo_free", audioFailurePreference: "BLOCK_SILENCED_VIDEOS", dailyGoal: 20, assembleMethod: "auto", musicVolume: 0.18, ffmpegPath: "", videoMode: "i2v", parallelImages: 3, parallelVideos: 3 },
+  settings: { theme: "dark", mediaDir: MEDIA_DIR, concurrency: 4, videoFamily: "veo_free", audioFailurePreference: "BLOCK_SILENCED_VIDEOS", dailyGoal: 20, assembleMethod: "auto", musicVolume: 0.18, ffmpegPath: "", videoMode: "i2v", parallelImages: 3, parallelVideos: 3, videoTransport: "rpc" },
   projects: [],
   characters: [],
   chats: [],
@@ -37,7 +39,20 @@ const store = new JsonStore(path.join(DATA_DIR, "bmkode.json"), {
   seeded: false,
   ui: {},          // สถานะหน้าจอล่าสุด (หน้า, โปรเจกต์, ห้องแชท, ขั้น Brief, แท็บ, ร่างข้อความ, ตัวเลือกประกอบ) — เปิดแอปรอบถัดไปไปต่อจุดเดิม
 });
+// built-in prompts are product code, not user data: refresh them on every bridge start while preserving user-created buttons.
+store.data.quickPrompts = [...QUICK_PROMPTS_DEFAULT.map((q) => ({ ...q })), ...(store.data.quickPrompts || []).filter((q) => q.custom)];
 const activityStore = new JsonStore(path.join(DATA_DIR, "activity.json"), { items: [] });
+registerCustomStyles(store.data.settings.customStyles); // สไตล์ที่ผู้ใช้เพิ่มเอง ให้ prompt builder รู้จักตั้งแต่เริ่ม
+// รหัสโปรเจกต์ = ชื่อโฟลเดอร์ใน mediaDir: สุ่มแบบ "ASK-00AB01" (3 ตัวอักษร + 6 ตัวอักษร/ตัวเลข) แทนเลขเรียง —
+// เลขเรียง (0143…) ซ้ำได้เมื่อลบโปรเจกต์แล้วโฟลเดอร์เก่ายังอยู่ หรือ data/ ถูกรีเซ็ต → ไฟล์ของสองเรื่องปนในโฟลเดอร์เดียว
+function newProjectCode() {
+  const L = "ABCDEFGHJKLMNPQRSTUVWXYZ", A = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789"; // ตัด I/O กันสับสนกับ 1/0
+  const pick = (set, n) => Array.from({ length: n }, () => set[crypto.randomInt(set.length)]).join("");
+  const taken = new Set(store.data.projects.map((p) => String(p.orderNo || "").toUpperCase()));
+  try { for (const d of fs.readdirSync(store.data.settings.mediaDir)) taken.add(String(d).toUpperCase()); } catch { /* โฟลเดอร์ยังไม่มี */ }
+  for (let i = 0; i < 100; i += 1) { const code = `${pick(L, 3)}-${pick(A, 6)}`; if (!taken.has(code)) return code; }
+  return `${pick(L, 3)}-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+}
 const MAX_ACTIVITY = 300;
 // บันทึกการกระทำสำคัญ (ไม่ใช่ debug log) — โชว์บน Dashboard "ทำต่อจากรอบที่แล้ว" และไว้ย้อนดูว่าทำอะไรไปแล้ว
 function activity(kind, text, meta = {}) {
@@ -119,7 +134,7 @@ registry.on("capture", (d) => {
     const name = String(d.url || "").split("/").pop().split("?")[0];
     if (String(d.url || "") === "grecaptcha.execute") log(`Flow page ขอ reCAPTCHA: ${String(d.body || "").slice(0, 200)}`, "info");
     else if (d.source === "webRequest") log(`Flow page → ${name} (HTTP ${d.status}) from ${d.initiator || "?"} · ${summary} · headers: ${(d.headers || []).filter((h) => /^(x-|authorization|content-type|origin|referer|x-goog)/i.test(h)).join(" | ").slice(0, 600)}`, "info");
-    else if (/video:|flowMedia:/.test(String(d.url || ""))) log(`Flow capture ${name} (HTTP ${d.status}) → data/flow-captures.json · ${summary}`, "info");
+    else if (/video:|flowMedia:|rpcids=(MZZa6b|eb1hJf)/.test(String(d.url || ""))) log(`Flow capture ${name} (HTTP ${d.status}) → data/flow-captures.json · ${summary}`, "info");
   } catch (e) { log(`capture error: ${e.message}`, "warn"); }
 });
 
@@ -176,7 +191,7 @@ function seedIfEmpty() {
   const charB = { id: newId("chr"), name: "เต่าแก่", look: "เต่าทะเลแก่ กระดองมีตะไคร่ ตาอ่อนโยน", style: "3D Pixar", voice: "เสียงชาย 03", sheetUrl: null, sheetMediaId: null, createdAt: nowIso() };
   const chatId = newId("c");
   const project = {
-    id: newId("prj"), orderNo: String(store.data.orderSeq += 1).padStart(4, "0"),
+    id: newId("prj"), orderNo: newProjectCode(),
     title: "ปลาหมึกจิ๋ว EP.1", kind: "viral", platform: "tiktok", aspect: "9:16", targetSeconds: 30, shotSeconds: 8, shotCount: 4,
     videoFamily: "veo_free", imageStyle: "3D Pixar", tone: "น่ารัก",
     characters: [{ characterId: charA.id, name: charA.name, look: charA.look, voice: charA.voice }, { characterId: charB.id, name: charB.name, look: charB.look, voice: charB.voice }],
@@ -222,12 +237,14 @@ function stats() {
 
 function snapshot() {
   const providers = providerStatus();
+  const locationLibrary = store.data.projects.flatMap((p) => (p.locations || []).filter((l) => l?.name && (l.url || l.file)).map((l) => ({ ...l, id: `${p.id}::${l.key || locationKey(l.name)}`, projectId: p.id, projectTitle: p.title })));
   return {
     bridge: { version: VERSION, port: listeningPort, mediaDir: store.data.settings.mediaDir, dataDir: DATA_DIR },
     ...providers,
     settings: store.data.settings,
     projects: store.data.projects,
     characters: store.data.characters,
+    locationLibrary,
     chats: store.data.chats,
     quickPrompts: store.data.quickPrompts,
     queue: { running: runner.running, lanes: store.data.settings.concurrency, items: store.data.projects.filter((p) => ["queued", "generating", "failed", "stopped"].includes(p.status)).map((p) => queueItemFor(p)) },
@@ -391,19 +408,25 @@ const handlers = {
   [MSG.ACTIVITY_CLEAR]() { activityStore.data.items = []; activityStore.save(); pushState(); },
 
   [MSG.SETTINGS_UPDATE](ws, data) {
-    const allowed = ["theme", "mediaDir", "concurrency", "videoFamily", "audioFailurePreference", "dailyGoal", "assembleMethod", "musicVolume", "ffmpegPath", "videoMode", "parallelImages", "parallelVideos"];
+    const allowed = ["theme", "mediaDir", "concurrency", "videoFamily", "audioFailurePreference", "dailyGoal", "assembleMethod", "musicVolume", "ffmpegPath", "videoMode", "parallelImages", "parallelVideos", "videoTransport", "customStyles"];
     for (const key of allowed) if (key in data) store.data.settings[key] = data[key];
+    // สไตล์ภาพยนตร์ที่ผู้ใช้เพิ่มเอง: [{ name, render }] — กรองของว่าง/ซ้ำ แล้วลงทะเบียนให้ styleSpec ใช้ตอนสร้าง prompt
+    if ("customStyles" in data) {
+      const seen = new Set();
+      store.data.settings.customStyles = (Array.isArray(data.customStyles) ? data.customStyles : []).map((c) => ({ name: String(c?.name || "").trim().slice(0, 60), render: String(c?.render || "").trim().slice(0, 600) })).filter((c) => c.name && !seen.has(c.name) && seen.add(c.name)).slice(0, 30);
+      registerCustomStyles(store.data.settings.customStyles);
+    }
     if (store.data.settings.concurrency) store.data.settings.concurrency = Math.min(10, Math.max(1, Number(store.data.settings.concurrency) || 1));
     pushState();
   },
 
   [MSG.PROJECT_CREATE](ws, data) {
     const p = {
-      id: newId("prj"), orderNo: String(store.data.orderSeq += 1).padStart(4, "0"),
+      id: newId("prj"), orderNo: newProjectCode(),
       title: String(data.title || "").trim() || "เรื่องใหม่", kind: data.kind || "viral", platform: data.platform || "tiktok", aspect: data.aspect || "9:16",
       targetSeconds: Number(data.targetSeconds) || 30, shotSeconds: Number(data.shotSeconds) || 8, shotCount: Number(data.shotCount) || 4,
-      videoFamily: data.videoFamily || store.data.settings.videoFamily, imageStyle: data.imageStyle || "3D Pixar", tone: data.tone || "น่ารัก", language: data.language || "th",
-      characters: Array.isArray(data.characters) ? data.characters : [], world: String(data.world || ""), synopsis: String(data.synopsis || ""),
+      videoFamily: data.videoFamily || store.data.settings.videoFamily, imageStyle: data.imageStyle || DEFAULT_IMAGE_STYLE, tone: data.tone || "น่ารัก", language: data.language || "th",
+      characters: Array.isArray(data.characters) ? data.characters : [], locations: Array.isArray(data.locations) ? data.locations : [], world: String(data.world || ""), synopsis: String(data.synopsis || ""),
       status: "brief", conversationIds: [], planVersion: 0, plan: null, shots: [], final: null, createdAt: nowIso(), updatedAt: nowIso(),
     };
     if (data.plan) applyPlan(p, data.plan);
@@ -422,7 +445,7 @@ const handlers = {
 
   [MSG.PROJECT_UPDATE](ws, data) {
     const p = findProject(data.projectId);
-    const allowed = ["title", "kind", "platform", "aspect", "targetSeconds", "shotSeconds", "shotCount", "videoFamily", "imageStyle", "tone", "characters", "world", "synopsis", "status", "smoothScenes", "language"];
+    const allowed = ["title", "kind", "platform", "aspect", "targetSeconds", "shotSeconds", "shotCount", "videoFamily", "imageStyle", "tone", "characters", "locations", "world", "synopsis", "status", "smoothScenes", "language"];
     for (const key of allowed) if (key in data) p[key] = data[key];
     touch(p);
     pushState();
@@ -549,14 +572,20 @@ const handlers = {
       broadcast(MSG.CHAT_DONE, { conversationId: id });
       pushState();
       if (result.limited) { providerCache.gemini = { ...(providerCache.gemini || {}), limited: true }; pushState(); }
-      // ขอ JSON แผนเรื่องแล้วได้บล็อก ```json ที่ไม่ครบ/ต่อกันสองร่าง → ขอใหม่ให้ครบอัตโนมัติ 1 ครั้ง (Gemini ตอบไม่จบเป็นบางครั้ง)
+      // ขอ JSON แผนเรื่องแล้วถูกตัดกลางทาง (Gemini เว็บหยุดเจนแล้วสลับเป็น "เกินความสามารถ" เมื่อคำตอบยาว ~8k ตัวอักษร)
+      // → เก็บส่วนหัว + ช็อตที่ครบแล้ว ขอ "ช็อตที่เหลือ" ต่อทีละชุด แล้วรวมเป็นแผนเดียว (ไม่ขอส่งใหม่ทั้งก้อน — จะถูกตัดซ้ำที่เดิม)
       const wantsPlan = /schema|JSON/i.test(text);
       const reply = String(result.text || "");
-      if (wantsPlan && !data.__retryJson && /```json/.test(reply) && !parsePlanFromText(reply).ok) {
-        log(`คำตอบ JSON แผนเรื่องไม่ครบ/parse ไม่ผ่าน (${reply.length} ตัวอักษร) — ขอ Gemini ส่งใหม่ให้ครบอัตโนมัติ`, "warn", { conversationId: id });
+      if (wantsPlan && !data.__retryJson && !data.__continuePlan && /```json/.test(reply) && !parsePlanFromText(reply).ok) {
         chatJobs.delete(id);
-        return handlers[MSG.CHAT_SEND](ws, { conversationId: id, text: "คำตอบก่อนหน้า JSON ถูกตัด/ไม่ถูกต้อง — ส่งแผนเรื่องทั้งหมดเป็น JSON ใหม่ในบล็อกโค้ดเดียว ให้ครบจบในคำตอบเดียว ห้ามมีข้อความอื่น ห้ามขึ้นบรรทัดใหม่ใน string", fromBrief: false, attachments: [], __retryJson: true });
+        const merged = await continueTruncatedPlan(ws, id, meta, reply, text);
+        if (!merged) {
+          log(`คำตอบ JSON แผนเรื่องไม่ครบ/parse ไม่ผ่าน (${reply.length} ตัวอักษร) และกู้ช็อตไม่ได้ — ขอ Gemini ส่งใหม่ให้ครบอัตโนมัติ`, "warn", { conversationId: id });
+          return handlers[MSG.CHAT_SEND](ws, { conversationId: id, text: "คำตอบก่อนหน้า JSON ถูกตัด/ไม่ถูกต้อง — ส่งแผนเรื่องทั้งหมดเป็น JSON ใหม่ในบล็อกโค้ดเดียว ให้ครบจบในคำตอบเดียว ห้ามมีข้อความอื่น เขียน visual/motion ให้กระชับ", fromBrief: false, attachments: [], __retryJson: true });
+        }
+        return { text: merged };
       }
+      return { text: reply };
     } catch (error) {
       const code = error?.code || "";
       // หมดเวลาแต่มีข้อความ stream มาแล้ว → เก็บคำตอบที่ได้ไว้ (ระบุว่าอาจไม่สมบูรณ์) ดีกว่าทิ้งทั้งหมด
@@ -639,7 +668,7 @@ const handlers = {
     const p = findProject(data.projectId);
     const s = p.shots.find((x) => x.id === data.shotId);
     if (!s) throw new Error("ไม่พบช็อต");
-    for (const key of ["sec", "visual", "motion", "dialogue", "characters", "scene", "speaker", "visual_th", "motion_th", "continuity", "sound"]) if (key in data) s[key] = key === "sec" ? Number(data[key]) : data[key];
+    for (const key of ["sec", "visual", "motion", "dialogue", "characters", "scene", "speaker", "visual_th", "motion_th", "continuity", "start", "end", "props", "framing", "sound"]) if (key in data) s[key] = key === "sec" ? Number(data[key]) : data[key];
     if (s.status === "done" && ("visual" in data || "motion" in data || "dialogue" in data)) s.status = "draft";
     touch(p);
     pushState();
@@ -679,7 +708,7 @@ const handlers = {
       c = { id: newId("chr"), createdAt: nowIso(), sheetUrl: null, sheetMediaId: null };
       store.data.characters.push(c);
     }
-    for (const key of ["name", "look", "style", "voice", "referenceUrl"]) if (key in data) c[key] = data[key];
+    for (const key of ["name", "look", "size", "palette", "style", "voice", "referenceUrl"]) if (key in data) c[key] = data[key];
     c.name = String(c.name || "").trim() || "ตัวละครใหม่";
     c.updatedAt = nowIso();
     pushState();
@@ -689,6 +718,26 @@ const handlers = {
   [MSG.CHARACTER_DELETE](ws, data) {
     store.data.characters = store.data.characters.filter((x) => x.id !== data.id);
     pushState();
+  },
+
+  "project.characterUse"(ws, data) {
+    const p = findProject(data.projectId);
+    const source = store.data.characters.find((c) => c.id === data.characterId);
+    const target = (p.characters || []).find((c) => c.name === data.targetName);
+    if (!source || !target) throw new Error("ไม่พบตัวละครต้นฉบับหรือบทบาทปลายทาง");
+    Object.assign(target, { characterId: source.id, libraryName: source.name, look: source.look || target.look || "", size: source.size || target.size || "", palette: source.palette || target.palette || "", voice: source.voice || target.voice || "", style: source.style || target.style || "", sheetUrl: source.sheetUrl || null, sheetFile: source.sheetFile || null, sheetMediaId: source.sheetMediaId || null });
+    touch(p); pushState();
+  },
+
+  "project.locationUse"(ws, data) {
+    const p = findProject(data.projectId);
+    const [sourceProjectId, ...keyParts] = String(data.libraryId || "").split("::");
+    const sourceProject = store.data.projects.find((x) => x.id === sourceProjectId);
+    const source = (sourceProject?.locations || []).find((l) => (l.key || locationKey(l.name)) === keyParts.join("::"));
+    const target = (p.locations || []).find((l) => (l.key || locationKey(l.name)) === data.targetKey);
+    if (!source || !target) throw new Error("ไม่พบฉากต้นฉบับหรือฉากปลายทาง");
+    Object.assign(target, { look: source.look || target.look || "", sourceLocationName: source.name, sourceProjectId, url: source.url || null, file: source.file || null, mediaId: source.mediaId || null });
+    touch(p); pushState();
   },
 
   [MSG.QUEUE_SUBMIT](ws, data) {
@@ -1001,11 +1050,13 @@ const handlers = {
 function applyPlan(p, plan) {
   p.plan = { logline: plan.logline, kind: plan.kind, structure: plan.structure || [] };
   p.planVersion = (p.planVersion || 0) + 1;
-  p.shots = plan.shots.map((s, i) => ({ id: newId("sh"), n: i + 1, sec: s.sec, visual: s.visual, motion: s.motion, dialogue: s.dialogue, speaker: s.speaker || (s.characters?.[0] || ""), characters: s.characters, scene: s.scene, visual_th: s.visual_th || "", motion_th: s.motion_th || "", continuity: s.continuity || "", sound: s.sound || "", status: "draft" }));
+  p.shots = plan.shots.map((s, i) => ({ id: newId("sh"), n: i + 1, sec: s.sec, visual: s.visual, motion: s.motion, dialogue: s.dialogue, speaker: s.speaker || (s.characters?.[0] || ""), characters: s.characters, scene: s.scene, visual_th: s.visual_th || "", motion_th: s.motion_th || "", continuity: s.continuity || "", start: s.start || "", end: s.end || "", props: s.props || [], framing: s.framing || "", sound: s.sound || "", status: "draft" }));
   p.shotCount = p.shots.length;
+  p.targetSeconds = p.shots.reduce((sum, s) => sum + (Number(s.sec) || 0), 0);
+  if (p.shots.length) p.shotSeconds = Number(p.shots[0].sec) || p.shotSeconds || 8;
   // รวมตัวละคร: ของเดิม + ที่แผนบอก + ที่ถูกอ้างในช็อต (ทุกตัวจะถูกสร้าง sheet ก่อนเจน)
   const byName = new Map((p.characters || []).filter((c) => c?.name).map((c) => [c.name, c]));
-  for (const c of plan.characters || []) { if (!c?.name) continue; const prev = byName.get(c.name); if (prev) { if (!prev.look && c.look) prev.look = c.look; if (!prev.voice && c.voice) prev.voice = c.voice; } else byName.set(c.name, { characterId: null, name: c.name, look: c.look || "", voice: c.voice || "" }); }
+  for (const c of plan.characters || []) { if (!c?.name) continue; const prev = byName.get(c.name); if (prev) { if (!prev.look && c.look) prev.look = c.look; if (c.size) prev.size = c.size; if (c.palette) prev.palette = c.palette; if (!prev.voice && c.voice) prev.voice = c.voice; } else byName.set(c.name, { characterId: null, name: c.name, look: c.look || "", size: c.size || "", palette: c.palette || "", voice: c.voice || "" }); }
   for (const sh of p.shots) for (const n of sh.characters || []) if (n && !byName.has(n)) byName.set(n, { characterId: null, name: n, look: "", voice: "" });
   p.characters = [...byName.values()];
   // สถานที่: ของแผน + เก็บภาพฉากอ้างอิงเดิมไว้ถ้า scene ยังถูกใช้ (key เดียวกัน)
@@ -1014,8 +1065,46 @@ function applyPlan(p, plan) {
   for (const l of plan.locations || []) { const key = locationKey(l.name); if (!key || locs.some((x) => x.key === key)) continue; const prev = prevLoc.get(key); locs.push({ ...(prev || {}), key, name: l.name, look: l.look || prev?.look || "" }); }
   for (const [key, prev] of prevLoc) if (!locs.some((x) => x.key === key) && p.shots.some((s) => locationKey(s.scene) === key)) locs.push(prev);
   p.locations = locs;
+  // props (set piece): ของแผน + เก็บภาพอ้างอิงเดิมไว้ถ้า key เดิม
+  const prevProp = new Map((p.props || []).map((x) => [x.key, x]));
+  const props = [];
+  for (const x of plan.props || []) { const key = propKey(x.name); if (!key || props.some((y) => y.key === key)) continue; const prev = prevProp.get(key); props.push({ ...(prev || {}), key, name: x.name, look: x.look || prev?.look || "", palette: x.palette || prev?.palette || "", size: x.size || prev?.size || "", scene: x.scene || prev?.scene || "" }); }
+  p.props = props;
   if (p.status === "brief" || p.status === "planning") p.status = "storyboard";
   touch(p);
+}
+
+// ขอช็อตที่เหลือต่อจาก Gemini จนครบ แล้วบันทึกแผนที่รวมแล้วเป็นข้อความ assistant ใหม่ (การ์ด "สร้างเรื่องจากแผนนี้" ใช้ JSON ล่าสุดในห้อง)
+async function continueTruncatedPlan(ws, id, meta, reply, requestText) {
+  const salvage = salvagePlanText(reply);
+  if (!salvage) return null;
+  const head = salvage.head;
+  let shots = salvage.shots;
+  const expected = expectedShotCount(head, requestText);
+  log(`แผนถูกตัดหลังช็อต ${salvage.lastN} (ได้ ${shots.length}/${expected || "?"} ช็อต) — ขอช็อตที่เหลือต่อจาก Gemini`, "warn", { conversationId: id });
+  for (let round = 0; round < 8; round += 1) {
+    if (expected && shots.length >= expected) break;
+    const fromN = Math.max(...shots.map((s) => Number(s.n) || 0)) + 1;
+    const toN = expected ? Math.min(expected, fromN + 3) : 0; // ทีละ ≤ 4 ช็อต ให้สั้นพอไม่ถูกตัดอีก
+    const r = await handlers[MSG.CHAT_SEND](ws, { conversationId: id, text: continuePlanPrompt(fromN, toN), fromBrief: false, attachments: [], __continuePlan: true });
+    const more = extractShotsFromText(r?.text || "").map((s, i) => ({ ...s, n: Number(s.n) || fromN + i })).filter((s) => s.n >= fromN);
+    if (!more.length) { log(`Gemini ไม่ส่งช็อตต่อ (รอบ ${round + 1}) — ใช้เท่าที่มี`, "warn", { conversationId: id }); break; }
+    shots = shots.concat(more);
+    if (!expected && more.length < 4) break; // ไม่รู้จำนวน: ส่งมาน้อยกว่าที่ขอ = จบแล้ว
+  }
+  const check = mergePlanParts(head, shots);
+  if (!check.ok) { log(`รวมแผนไม่ผ่าน schema: ${check.error}`, "warn", { conversationId: id }); return null; }
+  const doc = chats.read(id);
+  if (!doc) return null;
+  const json = JSON.stringify({ ...head, shots: check.plan.shots }, null, 1);
+  const textOut = `(ระบบรวมแผนจากคำตอบที่ถูกตัด — ${check.plan.shots.length} ช็อต)\n\`\`\`json\n${json}\n\`\`\``;
+  doc.messages.push({ id: newId("m"), role: "assistant", text: textOut, at: nowIso(), merged: true });
+  chats.write(id, doc);
+  updateChatMeta(id, doc);
+  broadcast(MSG.CHAT_MESSAGES, doc);
+  broadcast(MSG.CHAT_DONE, { conversationId: id });
+  log(`รวมแผนครบ ${check.plan.shots.length} ช็อตแล้ว ห้อง "${meta.title}"`, "info", { conversationId: id });
+  return textOut;
 }
 
 function shotProblems(p) {
@@ -1023,9 +1112,16 @@ function shotProblems(p) {
   if (!p.shots.length) out.push("ยังไม่มีช็อต");
   for (const s of p.shots) {
     const words = countThaiWords(s.dialogue);
-    const lim = dialogueLimits(s.sec);
+    const lim = dialogueLimits(shotSeconds(p.videoFamily, s.sec));
     if (words > lim.block) out.push(`ช็อต ${s.n}: บทพูด ${words} คำ เกิน ${lim.block} (บล็อกส่งคิว)`);
     if (!s.visual) out.push(`ช็อต ${s.n}: ไม่มี visual`);
+    if (!String(s.start || "").trim() || !String(s.end || "").trim()) out.push(`ช็อต ${s.n}: ไม่มี start/end (ตำแหน่งตัวละครในเฟรมแรก/สุดท้าย) — กด "ทำให้ดูรู้เรื่อง" หรือพิมพ์ในตาราง`);
+  }
+  // ตัวละครที่ไม่มีขนาดจริง/สีเจาะจง = ย่อ-ขยาย/เปลี่ยนสีทุกช็อต (0143/0144/0147) → บล็อกจนกว่าจะกรอก (หน้า Brief → แก้ Brief)
+  for (const c of p.characters || []) {
+    if (!c?.name) continue;
+    if (!String(c.size || "").trim()) out.push(`ตัวละคร "${c.name}": ไม่มีขนาดจริง (size) — กรอกในหน้า Brief`);
+    if (!String(c.palette || "").trim()) out.push(`ตัวละคร "${c.name}": ไม่มีสีเจาะจง (palette) — กรอกในหน้า Brief`);
   }
   return out;
 }
