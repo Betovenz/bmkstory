@@ -14,7 +14,7 @@
   const BATCH_URL = "/_/AiSandboxAngularFrontend/data/batchexecute";
   // 17/9/2569 (Flow new priority.har / Flow new01.har): ภาพก็ย้ายมา batchexecute — maseQ = อัปโหลดภาพ (base64 PNG + token UPLOAD_IMAGE),
   // ogiZ0b = เจนภาพ NARWHAL พร้อม reference (token IMAGE_GENERATION) ตอบ URL ทันทีไม่ต้อง poll
-  const RPC = { I2V: "eb1hJf", R2V: "MZZa6b", POLL: "jwpduf", MEDIA: "as29s", UPLOAD: "maseQ", IMAGE: "ogiZ0b", CREATE_PROJECT: "jHPbke" };
+  const RPC = { I2V: "eb1hJf", R2V: "MZZa6b", POLL: "iFxMud", POLL_LEGACY: "jwpduf", MEDIA: "as29s", UPLOAD: "maseQ", IMAGE: "ogiZ0b", CREATE_PROJECT: "jHPbke" };
   // aspect วิดีโอ: 1 = แนวตั้ง 9:16 (ยืนยันจาก HAR: ภาพ 768×1376 → วิดีโอ 720×1280); 2 = แนวนอน (เดาจากลำดับ enum — ยังไม่ยืนยัน)
   const ASPECT = { portrait: 1, landscape: 2 };
   // aspect ภาพ (ogiZ0b) คนละ enum: 2 = แนวตั้ง 768×1376, 3 = แนวนอน 1376×768 (ยืนยันจาก HAR ทั้งคู่); 3:4 ยังไม่เห็นใน HAR → ใช้แนวตั้ง
@@ -145,7 +145,14 @@
   async function pollVideo({ mediaIds }) {
     const ids = (mediaIds || []).filter(Boolean);
     if (!ids.length) throw new Error("ไม่มี media id ให้ poll");
-    const data = await rpc(RPC.POLL, [null, null, ids.map((id) => [id])], { timeoutMs: 30_000 });
+    try {
+      const data = await rpc(RPC.POLL, [ids, null, null, [1]], { timeoutMs: 30_000 });
+      const items = Array.isArray(data?.[0]) ? data[0] : [];
+      if (items.length) return { items: items.map(readItem) };
+    } catch {
+      // Fallback to legacy jwpduf
+    }
+    const data = await rpc(RPC.POLL_LEGACY, [null, null, ids.map((id) => [id])], { timeoutMs: 30_000 });
     const items = Array.isArray(data?.[2]) ? data[2] : [];
     return { items: items.map(readItem) };
   }
