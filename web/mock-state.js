@@ -1,4 +1,4 @@
-// fixture สำหรับดูหน้าจอโดยไม่ต่อ bridge: เปิด /?mock=1
+﻿// fixture สำหรับดูหน้าจอโดยไม่ต่อ bridge: เปิด /?mock=1
 // สถานะ provider ในนี้เป็นของปลอมทั้งหมด (ok/limited/offline ตั้งได้ด้วย &gemini=limited)
 (function () {
   const q = new URLSearchParams(location.search);

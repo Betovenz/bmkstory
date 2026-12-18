@@ -1,7 +1,7 @@
-// BMKODE STORY catalog — โมเดล เครดิต สไตล์ เสียง และสูตรคำนวณที่ UI กับ bridge ใช้ร่วมกัน
+﻿// BMKODE STORY catalog — โมเดล เครดิต สไตล์ เสียง และสูตรคำนวณที่ UI กับ bridge ใช้ร่วมกัน
 // codename โมเดลยืนยันจาก ref1/ref2 (ค่าที่ส่งไป Flow ต้องตรงเป๊ะ ห้ามเดา)
 
-export const IMAGE_MODEL = "NARWHAL"; // Nano Banana 2 — storyboard + character sheet
+export const IMAGE_MODEL = "BELUGA"; // Nano Banana 2 — storyboard + character sheet
 export const IMAGE_CREDIT_ESTIMATE = 0; // ภาพ storyboard/character sheet (NARWHAL) ไม่หักเครดิต — ยืนยันจากการใช้งานจริง (เครดิตไม่ลดหลังเจน 4 ภาพ)
 
 // family = ตระกูลที่ผู้ใช้เลือกใน Brief — ตัวเลขวินาที/เครดิตตามหน้าเลือกโมเดลของ Flow (12/9/2569):
@@ -11,9 +11,9 @@ export const IMAGE_CREDIT_ESTIMATE = 0; // ภาพ storyboard/character sheet 
 // veo_free (Lower Priority) = ฟรีล้วน: ทุกช็อตถูกบังคับ 8 วิ (fixedSeconds) เพราะ key ที่มีรองรับแค่ 8 วิ — ความยาวที่ AI วางไว้ยังเก็บใน shot.sec (สลับโมเดลกลับได้)
 // hybrid = "สายฟรีแต่อยากได้แบบดี": ช็อต 8 วิ ใช้ Veo ฟรี, ช็อต 4/6/10 วิ ใช้ Omni Flash (เสียเครดิต) ตามความยาวที่ AI วางไว้
 export const VIDEO_FAMILIES = [
-  { id: "veo_free", label: "Veo 3.1 Lite [Lower Priority]", seconds: 8, fixedSeconds: 8, durations: [8], apiSeconds: [8], credits: 0, model: "veo_3_1_r2v_lite_low_priority", i2v: "veo_3_1_i2v_lite_low_priority", note: "0 เครดิต · คิวช้ากว่า · ทุกช็อต 8 วิ", hint: "แนะนำใช้ Omni Flash เพื่อผลงานที่สมบูรณ์", available: true },
-  { id: "hybrid", label: "Omni Flash + Veo 3.1 Lite ฟรี", videoLabel: "Veo 3.1 Lite [Lower Priority]", seconds: 8, durations: [4, 6, 8, 10], apiSeconds: [4, 6, 8, 10], credits: 0, model: "veo_3_1_r2v_lite_low_priority", i2v: "veo_3_1_i2v_lite_low_priority", note: "8 วิ = Veo ฟรี · 4/6/10 วิ = Omni Flash (เสียเครดิต) — สายฟรีแต่อยากได้แบบดี", available: true },
-  { id: "veo_lite", label: "Veo 3.1 Lite", seconds: 8, durations: [4, 6, 8], apiSeconds: [8], credits: 5, model: "veo_3_1_r2v_lite", i2v: "veo_3_1_i2v_lite", note: "4/6/8 วิ · เครดิตตามที่ Flow แสดง", available: true },
+  { id: "veo_free", label: "Veo 3.1 Lite [Lower Priority]", seconds: 8, fixedSeconds: 8, durations: [8], apiSeconds: [8], credits: 0, model: "veo_3_1_r2v_lite_low_priority", i2v: "veo_3_1_r2v_lite_low_priority", note: "0 เครดิต · คิวช้ากว่า · ทุกช็อต 8 วิ", hint: "แนะนำใช้ Omni Flash เพื่อผลงานที่สมบูรณ์", available: true },
+  { id: "hybrid", label: "Omni Flash + Veo 3.1 Lite ฟรี", videoLabel: "Veo 3.1 Lite [Lower Priority]", seconds: 8, durations: [4, 6, 8, 10], apiSeconds: [4, 6, 8, 10], credits: 0, model: "veo_3_1_r2v_lite_low_priority", i2v: "veo_3_1_r2v_lite_low_priority", note: "8 วิ = Veo ฟรี · 4/6/10 วิ = Omni Flash (เสียเครดิต) — สายฟรีแต่อยากได้แบบดี", available: true },
+  { id: "veo_lite", label: "Veo 3.1 Lite", seconds: 8, durations: [4, 6, 8], apiSeconds: [8], credits: 5, model: "veo_3_1_r2v_lite", i2v: "veo_3_1_r2v_lite", note: "4/6/8 วิ · เครดิตตามที่ Flow แสดง", available: true },
   { id: "veo_fast", label: "Veo 3.1 Fast", seconds: 8, durations: [4, 6, 8], apiSeconds: [], credits: 10, model: "", i2v: "", note: "10 เครดิต/ช็อต · 4/6/8 วิ · รอ model key จาก HAR", available: false },
   { id: "veo_quality", label: "Veo 3.1 Quality", seconds: 8, durations: [4, 6, 8], apiSeconds: [], credits: 100, model: "", i2v: "", note: "100 เครดิต/ช็อต · 4/6/8 วิ · รอ model key จาก HAR", available: false },
   { id: "omni", label: "Omni 1.1 Flash", seconds: 8, durations: [4, 6, 8, 10], apiSeconds: [4, 6, 8, 10], credits: 12, model: "abra_r2v_8s", note: "4/6/8/10 วิ · 7/10/12/15 เครดิต (720p)", available: true },

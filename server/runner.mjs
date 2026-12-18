@@ -1,4 +1,4 @@
-// Runner — ขับโปรเจกต์ผ่าน Google Flow: ห้อง → (character sheet → upload) → ต่อช็อต: ภาพ storyboard → วิดีโอ R2V → ดาวน์โหลด → ประกอบ
+﻿// Runner — ขับโปรเจกต์ผ่าน Google Flow: ห้อง → (character sheet → upload) → ต่อช็อต: ภาพ storyboard → วิดีโอ R2V → ดาวน์โหลด → ประกอบ
 //
 // กติกาที่ยึด (ref1 วัดจริง / ref2):
 // - ต่อโปรเจกต์ทำทีละช็อตตามลำดับ (วิดีโอ n ต้องมี mediaId ภาพ n) ; ข้ามโปรเจกต์ขนานได้ตาม lane

@@ -1,4 +1,4 @@
-// flow-rpc (bridge) + extension/src/content/flow.js — ตัวอย่างจริงจาก Floe.har (14/9/2569): payload/response ของ batchexecute
+﻿// flow-rpc (bridge) + extension/src/content/flow.js — ตัวอย่างจริงจาก Floe.har (14/9/2569): payload/response ของ batchexecute
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -46,11 +46,11 @@ test("imageSize อ่าน JPEG (SOF0) และ PNG (IHDR)", () => {
 
 test("buildSubmitPayload I2V ตรงโครง eb1hJf ใน HAR", () => {
   const { buildSubmitPayload } = loadFlowScript();
-  const { rpcid, payload } = buildSubmitPayload({ mode: "i2v", prompt: "การ์ตูน3dวิ่งในบ้าน", model: "veo_3_1_i2v_lite_low_priority", aspect: "portrait", imageMediaId: "7a979ee1-5251-473d-9d7b-99cd057139a0", crop: [0.003875968992248069, 0, 0.9961240310077519, 1], projectId: "e4b39112-a8e6-4d57-9d17-1ed4e1d00cd3", recaptchaToken: "TOKEN" });
+  const { rpcid, payload } = buildSubmitPayload({ mode: "i2v", prompt: "การ์ตูน3dวิ่งในบ้าน", model: "veo_3_1_r2v_lite_low_priority", aspect: "portrait", imageMediaId: "7a979ee1-5251-473d-9d7b-99cd057139a0", crop: [0.003875968992248069, 0, 0.9961240310077519, 1], projectId: "e4b39112-a8e6-4d57-9d17-1ed4e1d00cd3", recaptchaToken: "TOKEN" });
   assert.equal(rpcid, "eb1hJf");
   const req = payload[0][0];
   same(req[0], [null, null, [[["การ์ตูน3dวิ่งในบ้าน"]]]]);
-  assert.equal(req[1], "veo_3_1_i2v_lite_low_priority");
+  assert.equal(req[1], "veo_3_1_r2v_lite_low_priority");
   assert.equal(req[2], 1);
   assert.equal(req[3], null);
   same(req[4].slice(0, 5), [null, "7a979ee1-5251-473d-9d7b-99cd057139a0", null, null, null]);
@@ -117,17 +117,17 @@ test("buildUploadPayload ตรงโครง maseQ ใน HAR: [clientCtx, bas
 
 test("buildImagePayload ตรงโครง ogiZ0b ใน HAR (reference + seed + aspect 2 แนวตั้ง / 3 แนวนอน + clientCtx ซ้ำสองชั้น)", () => {
   const f = loadFlowScript();
-  const { rpcid, payload, seed } = f.buildImagePayload({ prompt: "ลิงค์ใส่ชุดเกาะ", model: "NARWHAL", aspect: "portrait", referenceMediaIds: ["e2e41994-5c49-4772-b0be-39f60c7f53d9"], seed: 1433509006, projectId: "e9ee13b2-13dd-4d19-bd26-7f286d4d14d1", recaptchaToken: "TOKEN" });
+  const { rpcid, payload, seed } = f.buildImagePayload({ prompt: "ลิงค์ใส่ชุดเกาะ", model: "BELUGA", aspect: "portrait", referenceMediaIds: ["e2e41994-5c49-4772-b0be-39f60c7f53d9"], seed: 1433509006, projectId: "e9ee13b2-13dd-4d19-bd26-7f286d4d14d1", recaptchaToken: "TOKEN" });
   assert.equal(rpcid, "ogiZ0b");
   assert.equal(seed, 1433509006);
   const ctx = [null, 22, null, null, null, "e9ee13b2-13dd-4d19-bd26-7f286d4d14d1", null, null, null, null, ["TOKEN", 1]];
   const G = "11111111-2222-4333-8444-555555555555";
-  same(payload, [null, [[null, null, [["e2e41994-5c49-4772-b0be-39f60c7f53d9", null, null, null, 1]], 1433509006, 2, "NARWHAL", null, ctx, [[["ลิงค์ใส่ชุดเกาะ"]]], null, null, null, G, G]], 1, ctx, [G]]);
+  same(payload, [null, [[null, null, [["e2e41994-5c49-4772-b0be-39f60c7f53d9", null, null, null, 1]], 1433509006, 2, "BELUGA", null, ctx, [[["ลิงค์ใส่ชุดเกาะ"]]], null, null, null, G, G]], 1, ctx, [G]]);
   // แนวนอน = 3 (Flow new01.har → 1376×768), ไม่มี reference → null, ไม่ส่ง seed → สุ่ม
   const land = f.buildImagePayload({ prompt: "x", aspect: "landscape", projectId: "p", recaptchaToken: "T" });
   assert.equal(land.payload[1][0][4], 3);
   assert.equal(land.payload[1][0][2], null);
-  assert.equal(land.payload[1][0][5], "NARWHAL");
+  assert.equal(land.payload[1][0][5], "BELUGA");
   assert.ok(land.seed > 0);
   assert.equal(f.buildImagePayload({ prompt: "x", aspect: "threeFour", projectId: "p", recaptchaToken: "T" }).payload[1][0][4], 2);
 });

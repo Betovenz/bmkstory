@@ -1,4 +1,4 @@
-// BMKODE STORY web UI — vanilla SPA, ขับด้วย ui.state จาก bridge (WebSocket /ws/ui)
+﻿// BMKODE STORY web UI — vanilla SPA, ขับด้วย ui.state จาก bridge (WebSocket /ws/ui)
 // ไม่มี state สำคัญใน localStorage; ?mock=1 = ใช้ fixture ใน mock-state.js เพื่อดูหน้าจอ (ไม่ต่อ bridge)
 import { MSG } from "/shared/protocol.mjs";
 import {

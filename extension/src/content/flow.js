@@ -1,4 +1,4 @@
-// BMKODE STORY — content script ในแท็บ flow.google.com (ISOLATED world)
+﻿// BMKODE STORY — content script ในแท็บ flow.google.com (ISOLATED world)
 //
 // ยิง batchexecute ของหน้า Flow "จากในแท็บ" เอง (same-origin → cookie/at/f.sid/bl ครบ) — เส้นเดียวกับที่คนกดเจนในหน้าเว็บ
 // ทำไม: ตั้งแต่ 14/9/2569 ~17:00 UTC aisandbox-pa REST (video:batchAsyncGenerate…) ตอบ 403 "reCAPTCHA evaluation failed"
@@ -199,7 +199,7 @@
     const ctx = [null, 22, null, null, null, projectId, null, null, null, null, [recaptchaToken, 1]];
     const refs = (referenceMediaIds || []).filter(Boolean).map((id) => [id, null, null, null, 1]);
     const s = Number.isFinite(Number(seed)) && Number(seed) > 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2_000_000_000) + 1;
-    const request = [null, null, refs.length ? refs : null, s, IMAGE_ASPECT[aspect] || IMAGE_ASPECT.portrait, model || "NARWHAL", null, ctx, [[[String(prompt)]]], null, null, null, uuid(), uuid()];
+    const request = [null, null, refs.length ? refs : null, s, IMAGE_ASPECT[aspect] || IMAGE_ASPECT.portrait, model || "BELUGA", null, ctx, [[[String(prompt)]]], null, null, null, uuid(), uuid()];
     return { rpcid: RPC.IMAGE, payload: [null, [request], 1, ctx, [uuid()]], seed: s };
   }
   async function generateImage(args) {

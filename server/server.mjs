@@ -1,4 +1,4 @@
-// BMKODE STORY bridge — HTTP static + WebSocket ui.state + JSON store (0 dependency)
+﻿// BMKODE STORY bridge — HTTP static + WebSocket ui.state + JSON store (0 dependency)
 //
 // Extension (extension/) ต่อเข้าที่ /ws/extension → Gemini ผ่านแท็บจริง; Flow client ตามมาใน milestone 3
 // ทุกอย่างที่ UI ทำ (โปรเจกต์ ห้องแชท ตาราง shot ตัวละคร ตั้งค่า) เขียนลง data/ จริง
@@ -922,7 +922,7 @@ const handlers = {
       if (!file) throw new Error("ต้องมีภาพ storyboard หรือภาพฉากของโปรเจกต์นี้ก่อน");
       const startImageMediaId = await flowClient.uploadImageBytes(sess.accessToken, roomId, fs.readFileSync(file), signal);
       const mode = data.mode === "r2v" ? "r2v" : "i2v";
-      const model = data.model || (mode === "r2v" ? "veo_3_1_r2v_lite_low_priority" : "veo_3_1_i2v_lite_low_priority");
+      const model = data.model || (mode === "r2v" ? "veo_3_1_r2v_lite_low_priority" : "veo_3_1_r2v_lite_low_priority");
       const want = Number(data.seconds) || 4;
       const candidates = Array.isArray(data.candidates) && data.candidates.length ? data.candidates : [
         { name: "durationSeconds", extra: { durationSeconds: want } },

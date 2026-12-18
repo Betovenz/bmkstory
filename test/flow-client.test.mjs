@@ -1,4 +1,4 @@
-// เทสต์ flow-client ด้วย fetch ปลอม: ทุก request ยิงถูก URL/header/body ตามที่ยืนยันจาก ref1/ref2
+﻿// เทสต์ flow-client ด้วย fetch ปลอม: ทุก request ยิงถูก URL/header/body ตามที่ยืนยันจาก ref1/ref2
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as flow from "../server/flow-client.mjs";
@@ -35,7 +35,7 @@ test("generateImage: endpoint ตาม projectId, NARWHAL, reference inputs, re
   assert.equal(r.pendingMediaName, "m1");
   assert.equal(calls[0].url, "https://aisandbox-pa.googleapis.com/v1/projects/p1/flowMedia:batchGenerateImages");
   const body = JSON.parse(calls[0].opts.body);
-  assert.equal(body.requests[0].imageModelName, "NARWHAL");
+  assert.equal(body.requests[0].imageModelName, "BELUGA");
   assert.equal(body.requests[0].seed, 5);
   assert.deepEqual(body.requests[0].imageInputs, [{ imageInputType: "IMAGE_INPUT_TYPE_REFERENCE", name: "ref1" }]);
   assert.equal(body.clientContext.recaptchaContext.token, "cap");

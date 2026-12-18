@@ -1,4 +1,4 @@
-// BMKODE STORY — MV3 service worker
+﻿// BMKODE STORY — MV3 service worker
 // หน้าที่: หา bridge → ต่อ WS → รับ ext.command → สั่งแท็บ Gemini/Flow จริง → ส่งผลกลับ
 // ไม่เก็บ token/cookie ใน storage; ไม่มี fetch ไปหา provider จากที่นี่นอกจากผ่านแท็บจริง
 import { MSG, ACTION, CAPABILITIES, JOB_ID_RE, MAX_FRAME_BYTES, envelope } from "./lib/protocol.js";
@@ -483,7 +483,7 @@ async function flowImageUpload(data) {
 async function flowImageGenerate(data) {
   const projectId = String(data.projectId || "");
   const minted = await mintCaptcha({ captchaAction: "IMAGE_GENERATION", projectId });
-  const result = await sendToFlowTab(minted.tabId, { type: "flow.image.generate", projectId, prompt: data.prompt, model: data.model || "NARWHAL", aspect: data.aspect || "portrait", referenceMediaIds: data.referenceMediaIds || [], seed: data.seed || 0, recaptchaToken: minted.token }, 240_000);
+  const result = await sendToFlowTab(minted.tabId, { type: "flow.image.generate", projectId, prompt: data.prompt, model: data.model || "BELUGA", aspect: data.aspect || "portrait", referenceMediaIds: data.referenceMediaIds || [], seed: data.seed || 0, recaptchaToken: minted.token }, 240_000);
   return { ...result, mintUrl: minted.url };
 }
 

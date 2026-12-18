@@ -85,7 +85,7 @@ export async function uploadImage(registry, { projectId, bytes, signal }) {
   return String(r.mediaId);
 }
 // คืนรูปเดียวกับ flow-client.generateImage: { accepted, mediaId, pendingMediaName, workflowId, seed, url } — ogiZ0b ให้ URL ทันที
-export async function generateImage(registry, { projectId, prompt, aspect = "portrait", model = "NARWHAL", referenceMediaIds = [], seed, signal }) {
+export async function generateImage(registry, { projectId, prompt, aspect = "portrait", model = "BELUGA", referenceMediaIds = [], seed, signal }) {
   if (!projectId) throw new Error("projectId is required before image submit");
   if (!prompt) throw new Error("prompt is required before image submit");
   const r = await registry.command(ACTION.FLOW_IMAGE_GENERATE, { projectId, prompt, model, aspect, referenceMediaIds: (referenceMediaIds || []).filter(Boolean), seed: Number(seed) || 0 }, { timeoutMs: 300_000, signal });
